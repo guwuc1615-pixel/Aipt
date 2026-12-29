@@ -643,42 +643,72 @@ def _search_query(q: str) -> str:
     return s[:80] or " ".join(str(q or "").split())[:80]
 
 
-def _web_search(query: str, limit: int = MAX_SEARCH_ITEMS) -> list[dict]:
-    """Google 뉴스 RSS(무료·키 불필요)에서 최신 소식을 찾는다. 실패하면 빈 목록."""
-    q = _search_query(query)
-    if not q:
-        return []
-    url = "https://news.google.com/rss/search?" + urllib.parse.urlencode(
-        {"q": q, "hl": "ko", "gl": "KR", "ceid": "KR:ko"}
-    )
-    status, raw, _err = _http(
-        "GET", url, {"User-Agent": USER_AGENT, "Accept": "application/rss+xml"}, None, SEARCH_TIMEOUT
-    )
-    if status != 200 or not raw:
-        return []
+def _parse_rss_items(raw: str, limit: int) -> list[dict]:
     out: list[dict] = []
-    try:
-        import xml.etree.ElementTree as ET
-        root = ET.fromstring(raw.encode("utf-8", "replace"))
-        for item in root.iter("item"):
-            title = " ".join((item.findtext("title") or "").split())
-            if not title:
-                continue
-            link = (item.findtext("link") or "").strip()
-            pub = " ".join((item.findtext("pubDate") or "").split())
-            src_el = item.find("source")
-            source = " ".join((src_el.text or "").split()) if src_el is not None else ""
-            out.append({
-                "title": _short(title, 180),
-                "source": _short(source, 60),
-                "date": pub[:40],
-                "link": link[:300],
-            })
-            if len(out) >= limit:
-                break
-    except Exception:
-        return []
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(raw.encode("utf-8", "replace"))
+    for item in root.iter("item"):
+        title = " ".join((item.findtext("title") or "").split())
+        if not title:
+            continue
+        link = (item.findtext("link") or "").strip()
+        pub = " ".join((item.findtext("pubDate") or "").split())
+        src_el = item.find("source")
+        source = " ".join((src_el.text or "").split()) if src_el is not None else ""
+        out.append({
+            "title": _short(title, 180),
+            "source": _short(source, 60),
+            "date": pub[:40],
+            "link": link[:300],
+        })
+        if len(out) >= limit:
+            break
     return out
+
+
+def _web_search_detailed(query: str, limit: int = MAX_SEARCH_ITEMS):
+    """무료 뉴스 RSS(Google 뉴스 → Bing 뉴스 순)에서 최신 소식을 찾는다.
+
+    반환: (results, info). info는 검색이 어떻게 됐는지 남기는 진단용 정보(비밀값 없음).
+    """
+    q = _search_query(query)
+    info: dict = {"query": q, "attempts": []}
+    if not q:
+        return [], info
+    enc = urllib.parse.urlencode
+    sources = [
+        ("google_news", "https://news.google.com/rss/search?" + enc({"q": q, "hl": "ko", "gl": "KR", "ceid": "KR:ko"})),
+        ("bing_news", "https://www.bing.com/news/search?" + enc({"q": q, "format": "rss"})),
+    ]
+    for name, url in sources:
+        status, raw, nerr = _http(
+            "GET", url,
+            {"User-Agent": USER_AGENT, "Accept": "application/rss+xml", "Accept-Language": "ko-KR,ko;q=0.9"},
+            None, SEARCH_TIMEOUT,
+        )
+        attempt: dict = {"source": name, "status": status}
+        if status != 200 or not raw:
+            attempt["error"] = nerr or "no_body"
+            info["attempts"].append(attempt)
+            continue
+        try:
+            items = _parse_rss_items(raw, limit)
+        except Exception:
+            attempt["error"] = "parse_failed"
+            attempt["bytes"] = len(raw)
+            info["attempts"].append(attempt)
+            continue
+        attempt["items"] = len(items)
+        info["attempts"].append(attempt)
+        if items:
+            info["source"] = name
+            return items, info
+    return [], info
+
+
+def _web_search(query: str, limit: int = MAX_SEARCH_ITEMS) -> list[dict]:
+    results, _info = _web_search_detailed(query, limit)
+    return results
 
 
 def _search_block(results: list[dict]) -> str:
@@ -1215,7 +1245,10 @@ def synthesize_route():
         mode_line += "- 사용자가 사진을 첨부했고 사진을 본 코치들의 답이 섞여 있어. 사진 내용을 답변에 자연스럽게 반영해.\n"
 
     want_search = bool(body.get("search")) or _wants_search(q)
-    search_results = _web_search(q) if want_search else []
+    search_results: list[dict] = []
+    search_info: dict = {"attempts": []}
+    if want_search:
+        search_results, search_info = _web_search_detailed(q)
     search_used = bool(search_results)
     search_block = _search_block(search_results)
     search_part = (search_block + "\n\n") if search_block else ""
@@ -1280,6 +1313,7 @@ def synthesize_route():
                 parse_format=parsed["format"],
                 mode=mode,
                 search_used=search_used,
+                search_info=search_info,
                 search_results=[{"title": r["title"], "source": r["source"], "date": r["date"]} for r in search_results],
                 synthesizer={"provider": pid, "model": res["model"], "latency_ms": res["latency_ms"]},
                 synthesis_attempts=attempts,
@@ -1298,6 +1332,7 @@ def synthesize_route():
         status_label="통합 정리 실패",
         synthesizer=None,
         search_used=search_used,
+        search_info=search_info,
         search_results=[],
         synthesis_attempts=attempts,
         total_ms=int(round((time.monotonic() - t0) * 1000)),

@@ -1,7 +1,16 @@
 # ai피티 — 독립 웹 배포 패키지
 
-다섯 AI(Gemini · Groq · OpenRouter · NVIDIA · Mistral)가 각자 답하고, 헤드 코치가 하나의 최종 답으로 정리해 주는 웹 앱 **ai피티**를
+네 AI(Gemini · Groq · OpenRouter · NVIDIA)가 각자 답하고, 하나의 최종 답으로 정리해 주는 웹 앱 **ai피티**를
 외부 무료 호스팅(Render 등)에 그대로 올려 `https://...` 주소로 쓰기 위한 패키지예요.
+
+## 기능
+
+- 질문 하나로 네 AI가 동시에 답하고, 헤드 코치가 마크다운 최종 답(핵심 요약 → 자세한 설명)으로 정리해요.
+- 사진 첨부(앨범·카메라): 사진을 보는 AI(Gemini, Groq)가 사진 내용·글자(스캔)를 읽어 답해요. 못 보는 AI는 "사진을 못 봐요"로 표시돼요.
+- 마이크 버튼으로 말해서 입력(Web Speech API, ko-KR), 통화 버튼으로 음성 대화(듣기 → 답 → 읽어 주기)를 할 수 있어요.
+- `+` 메뉴: 사진 첨부, 질문 모드(빠른 답·자세히·아이디어·코드), 웹에서 찾기(Google 뉴스 RSS).
+- 최종 답 전체 복사, 코드블록마다 코드만 복사 버튼.
+- 계정 로그인·대화 저장(스레드), 다크/라이트 모드.
 
 ## 들어 있는 파일
 
@@ -11,12 +20,12 @@
 | `index.html` | 화면(다크/라이트 UI). 외부 CDN·폰트 없이 인라인 SVG만 써요. |
 | `requirements.txt` | `flask`, `gunicorn` |
 | `Procfile` | gunicorn 실행 명령 |
-| `render.yaml` | Render 블루프린트(무료 플랜, Python 3.12, API 키 5개는 `sync: false`로만 선언) |
+| `render.yaml` | Render 블루프린트(무료 플랜, Python 3.12, API 키 4개는 `sync: false`로만 선언) |
 | `.env.example` | 환경변수 이름 예시(값 없음) |
 | `.gitignore` | `data/`, `.env`, `*.db`, `__pycache__/`, `.venv/` 제외 |
 
 > API 키는 코드 어디에도 들어 있지 않아요. 오직 호스팅 서비스의 **환경변수**에서만 읽어요.
-> 필요한 5개: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `MISTRAL_API_KEY`
+> 필요한 4개: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`
 
 ---
 
@@ -34,7 +43,7 @@ Render는 GitHub 저장소를 연결해서 배포해요. (zip 업로드만 되�
 
 1. [render.com](https://render.com) 접속 → **Get Started** → GitHub 계정으로 로그인
 2. 대시보드에서 **New +** → **Blueprint** → 방금 만든 저장소 선택 → **Connect**
-3. `render.yaml`을 자동으로 읽어요. 이름이 `aipt-web`인 웹 서비스가 뜨고, `sync: false`로 표시된 5개 키 값을 화면에서 입력하라고 나와요.
+3. `render.yaml`을 자동으로 읽어요. 이름이 `aipt-web`인 웹 서비스가 뜨고, `sync: false`로 표시된 4개 키 값을 화면에서 입력하라고 나와요.
    - `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `MISTRAL_API_KEY` 에 각각의 키를 붙여넣기
 4. **Apply / Deploy** 클릭 → 몇 분 기다리면 배포 완료
 5. 위에 나오는 주소(`https://aipt-web-xxxx.onrender.com`)로 접속!
@@ -50,13 +59,13 @@ Render는 GitHub 저장소를 연결해서 배포해요. (zip 업로드만 되�
 - Instance Type: **Free**
 - Environment Variables:
   - `PYTHON_VERSION` = `3.12.8`
-  - 위 5개 API 키
+  - 위 4개 API 키
 
 ## (대안) Cloudtype 등 다른 무료 호스팅
 
 GitHub 연결 후 Python 런타임으로 만들고, 시작 명령만
 `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60`
-로 넣으면 돼요. 환경변수 5개는 똑같이 넣어 주세요. (`PORT` 환경변수는 호스팅이 자동으로 넣어 주는 값을 그대로 써요.)
+로 넣으면 돼요. 환경변수 4개는 똑같이 넣어 주세요. (`PORT` 환경변수는 호스팅이 자동으로 넣어 주는 값을 그대로 써요.)
 
 ---
 
@@ -67,7 +76,7 @@ GitHub 연결 후 Python 런타임으로 만들고, 시작 명령만
   - 대화를 오래 보관하고 싶으면 Render 유료 디스크( Persistent Disk )나 외부 DB가 필요해요.
 - API 키가 없거나 잘못되면 화면에 "서버 환경변수에 API 키가 설정되지 않았어" 안내가 뜨고, 상태 점이 **연결 대기**로 표시돼요. Render → 서비스 → **Environment**에서 키를 넣고 저장하면 자동으로 다시 배포돼요.
 - 키를 바꾸거나 다시 배포할 때는 Render 대시보드의 **Manual Deploy → Deploy latest commit** 또는 저장소에 새 커밋을 푸시하면 돼요.
-- 화면에 보이는 5개 키 발급처(무료): Google AI Studio(Gemini), Groq Console, OpenRouter, NVIDIA NIM, Mistral La Plateforme. 키를 채팅·코드·깃허브에 직접 붙여 넣지 말고 호스팅 환경변수에만 넣어 주세요.
+- 키 발급처(무료): Google AI Studio(Gemini), Groq Console, OpenRouter, NVIDIA NIM. 키를 채팅·코드·깃허브에 직접 붙여 넣지 말고 호스팅 환경변수에만 넣어 주세요.
 
 ## 로컬에서 미리 켜 보기 (선택)
 

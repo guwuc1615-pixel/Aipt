@@ -1,4 +1,4 @@
-"""ai피티 백엔드 — 5개 무료 AI 동시 호출 + 최종 통합 정리 + 개인 계정/대화 저장.
+"""ai피티 백엔드 — 4개 무료 AI 동시 호출 + 최종 통합 정리 + 개인 계정/대화 저장.
 
 독립 웹 배포용 버전(Render / Cloudtype 등):
 - GET / 에서 같은 폴더의 index.html을 서빙한다(프론트는 상대 경로 api/... 사용).
@@ -81,17 +81,10 @@ PROVIDERS = {
         "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "url": "https://integrate.api.nvidia.com/v1/chat/completions",
     },
-    "mistral": {
-        "label": "Mistral",
-        "key_env": "MISTRAL_API_KEY",
-        "kind": "openai",
-        "model": "mistral-medium-latest",
-        "url": "https://api.mistral.ai/v1/chat/completions",
-    },
 }
 
-ORDER = ["gemini", "groq", "openrouter", "nvidia", "mistral"]
-SYNTH_CHAIN = ["groq", "gemini", "openrouter", "nvidia", "mistral"]
+ORDER = ["gemini", "groq", "openrouter", "nvidia"]
+SYNTH_CHAIN = ["groq", "gemini", "openrouter", "nvidia"]
 
 ASK_INSTRUCTION = (
     "너는 'ai피티' 팀의 AI 코치 중 한 명이야. 위 질문에 한국어로 답해 줘. "
@@ -125,7 +118,6 @@ def _keys() -> dict[str, str]:
         "groq": os.environ.get("GROQ_API_KEY") or "",
         "openrouter": os.environ.get("OPENROUTER_API_KEY") or "",
         "nvidia": os.environ.get("NVIDIA_API_KEY") or "",
-        "mistral": os.environ.get("MISTRAL_API_KEY") or "",
     }
 
 

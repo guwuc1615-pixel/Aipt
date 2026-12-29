@@ -23,5 +23,3 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
-      - key: MISTRAL_API_KEY
-        sync: false

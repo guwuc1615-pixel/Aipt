@@ -25,7 +25,7 @@
       프리즘 별(빛의 스펙트럼). 다섯 AI가 다섯 갈래 빛이고, 헤드 코치의 최종 답이 하나의 빛으로 모인다.
    2) 헬스장 PT 스튜디오 — 라임 매트 바닥 + 형광 라임 포인트의 트레이너 보드.
    3) 크림색 모눈 트레이닝 저널 — 종이 크림 + 잉크 블루, 손글씨 메모.
-   고른 것: 1) 프리즘 관측소. "ai피티"의 5개 AI가 스펙트럼처럼 각자 빛나고 하나로 모인다.
+   고른 것: 1) 프리즘 관측소. "ai피티"의 4개 AI가 스펙트럼처럼 각자 빛나고 하나로 모인다.
      (ChatGPT/Gemini 계열의 절제된 미래지향 — 과한 네온 대신 옅은 오로라와 유리·헤어라인)
    바탕: 다크 기본 = 딥 옵시디언 #0B0D12→#10131B, 라이트 = 안개빛 #F4F6FB.
    표면: 유리(rgba) + 헤어라인 보더 rgba(255,255,255,.08), 최종 답 카드는 빛나는 그라데이션 테두리.
@@ -624,7 +624,7 @@ header.top {
 }
 .final-notes b { color: var(--ink); font-weight: 700; margin-right: 6px; font-size: 11px; letter-spacing: .02em; }
 
-/* 5개 AI 의견 비교 트레이 */
+/* 4개 AI 의견 비교 트레이 */
 .tray { border: 1px solid var(--line); border-radius: 18px; background: var(--surface); min-width: 0; }
 .tray-toggle {
   width: 100%; min-height: 48px;
@@ -965,7 +965,7 @@ header.top {
         </button>
         <button id="authChip" class="auth-chip" type="button" aria-label="계정">로그인</button>
       </div>
-      <div class="wrap statusrow" id="dots" aria-label="5개 AI 연결 상태"></div>
+      <div class="wrap statusrow" id="dots" aria-label="4개 AI 연결 상태"></div>
     </header>
 
     <main id="feed" class="feed">
@@ -988,7 +988,7 @@ header.top {
             </svg>
           </div>
           <h2 class="welcome-title">무엇을 함께 풀어볼까요?</h2>
-          <p class="welcome-sub">다섯 AI가 각자 답하고, 헤드 코치가 하나의 최종 답으로 정리해 드려요.</p>
+          <p class="welcome-sub">네 AI가 각자 답하고, 헤드 코치가 하나의 최종 답으로 정리해 드려요.</p>
           <div id="sugg" class="sugg-grid"></div>
           <div id="authCard" class="auth-card" hidden>
             <div class="auth-copy">
@@ -1002,7 +1002,7 @@ header.top {
         <div id="messages" class="messages"></div>
 
         <div id="relay" class="relay" hidden>
-          <p>지금은 서버 환경변수에 API 키가 설정되지 않았어. 이 앱을 올린 호스팅 서비스(Render 등)의 환경변수에 GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY, MISTRAL_API_KEY를 넣고 다시 시작해 주세요. 질문은 내 계정 대화방에 저장돼.</p>
+          <p>지금은 서버 환경변수에 API 키가 설정되지 않았어. 이 앱을 올린 호스팅 서비스(Render 등)의 환경변수에 GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, NVIDIA_API_KEY를 넣고 다시 시작해 주세요. 질문은 내 계정 대화방에 저장돼.</p>
         </div>
       </div>
     </main>
@@ -1065,14 +1065,13 @@ header.top {
 (function () {
   'use strict';
 
-  var P_ORDER = ['gemini', 'groq', 'openrouter', 'nvidia', 'mistral'];
-  var P_SHORT = { gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', nvidia: 'NVIDIA', mistral: 'Mistral' };
+  var P_ORDER = ['gemini', 'groq', 'openrouter', 'nvidia'];
+  var P_SHORT = { gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', nvidia: 'NVIDIA' };
   var P_FALLBACK = {
     gemini: { label: 'Gemini', model: 'gemini-3.5-flash-lite' },
     groq: { label: 'Groq', model: 'openai/gpt-oss-120b' },
     openrouter: { label: 'OpenRouter', model: 'nvidia/nemotron-3.5-lightning:free' },
-    nvidia: { label: 'NVIDIA', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-    mistral: { label: 'Mistral', model: 'mistral-medium-latest' }
+    nvidia: { label: 'NVIDIA', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
   };
   var TOKEN_KEY = 'aipt.token';
   var THEME_KEY = 'aipt.theme';
@@ -1316,7 +1315,7 @@ header.top {
     toggle.type = 'button';
     toggle.className = 'tray-toggle';
     toggle.setAttribute('aria-expanded', 'true');
-    toggle.innerHTML = '<span class="tray-title">5개 AI 의견 비교</span><span class="tray-sum"></span><svg class="chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    toggle.innerHTML = '<span class="tray-title">4개 AI 의견 비교</span><span class="tray-sum"></span><svg class="chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     var sumEl = toggle.querySelector('.tray-sum');
     var strip = document.createElement('div');
     strip.className = 'strip';
@@ -1421,7 +1420,7 @@ header.top {
     function setLoading() {
       card.dataset.state = asst.state === 'synth' ? 'synth' : 'asking';
       var c = counts();
-      var phase = asst.state === 'synth' ? '최종 통합 중…' : '다섯 코치가 답하는 중…';
+      var phase = asst.state === 'synth' ? '최종 통합 중…' : '네 코치가 답하는 중…';
       meta.textContent = c.finished + '/5 응답 완료 · ' + phase;
       body.innerHTML = '<div class="progress-line"><span class="pulse-dot"></span><span>' + c.finished + '/5 응답 완료 · ' + phase + '</span></div><div class="skel s1"></div><div class="skel s2"></div><div class="skel s3"></div>';
       copy.disabled = true;
@@ -1438,7 +1437,7 @@ header.top {
         body.innerHTML = '';
         var h0 = document.createElement('p');
         h0.className = 'hint';
-        h0.textContent = '이 응답은 도중에 끊겼어. 다시 물어봐 주면 다섯 코치가 새로 답해 줄게.';
+        h0.textContent = '이 응답은 도중에 끊겼어. 다시 물어봐 주면 네 코치가 새로 답해 줄게.';
         body.append(h0);
         copy.disabled = true;
         return;
@@ -1448,7 +1447,7 @@ header.top {
         body.innerHTML = '';
         var h = document.createElement('p');
         h.className = 'hint';
-        h.textContent = '지금은 서버 환경변수에 API 키가 설정되지 않았어. 질문은 내 계정 대화방에 저장됐어. 이 앱을 올린 호스팅 서비스의 환경변수에 API 키 5개를 넣고 다시 시작해 주세요.';
+        h.textContent = '지금은 서버 환경변수에 API 키가 설정되지 않았어. 질문은 내 계정 대화방에 저장됐어. 이 앱을 올린 호스팅 서비스의 환경변수에 API 키 4개를 넣고 다시 시작해 주세요.';
         body.append(h);
         copy.disabled = true;
         return;

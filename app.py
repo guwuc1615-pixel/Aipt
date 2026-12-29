@@ -703,15 +703,78 @@ def _sval(v, limit: int = 600) -> str:
     return str(v).strip()[:limit]
 
 
+_PLACEHOLDER_FINALS = {"", "...", "…", "최종 답변", "답변", "final", "내용"}
+
+
+def _usable_final(s) -> bool:
+    t = str(s or "").strip()
+    if len(t) < 2:
+        return False
+    if t in _PLACEHOLDER_FINALS or all(ch in ".… " for ch in t):
+        return False
+    return True
+
+
+def _decode_json_fragment(raw: str) -> str:
+    """JSON 문자열 조각을 살려 낼 수 있으면 풀어 준다(문자열 안의 날 줄바꿈도 허용)."""
+    try:
+        return json.loads('"' + raw + '"')
+    except Exception:
+        pass
+    try:
+        fixed = raw.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+        return json.loads('"' + fixed + '"')
+    except Exception:
+        return raw.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _best_json_string(t: str, key: str) -> str:
+    """깨진 JSON에서도 \"key\": \"문자열\" 후보를 모두 훑어 가장 긴 값을 고른다."""
+    best = ""
+    for m in re.finditer(r'"' + re.escape(key) + r'"\s*:\s*"((?:[^"\\]|\\.)*)"', t, re.S):
+        val = _decode_json_fragment(m.group(1))
+        if isinstance(val, str) and len(val) > len(best):
+            best = val
+    return best
+
+
 def _extract_json_string(t: str, key: str) -> str:
     """깨진 JSON에서도 \"key\": \"문자열\" 값만 건져 낸다."""
     m = re.search(r'"' + re.escape(key) + r'"\s*:\s*"((?:[^"\\]|\\.)*)"', t, re.S)
     if not m:
         return ""
-    try:
-        return json.loads('"' + m.group(1) + '"')
-    except Exception:
-        return ""
+    return _decode_json_fragment(m.group(1))
+
+
+def _json_candidates(t: str) -> list[str]:
+    """본문에서 중괄호가 맞는 {...} 덩어리를 모두 찾는다(문자열 안의 중괄호는 건너뜀)."""
+    out: list[str] = []
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for i, ch in enumerate(t):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    out.append(t[start:i + 1])
+                    start = -1
+    return out
 
 
 def _parse_synth(text: str):
@@ -722,32 +785,51 @@ def _parse_synth(text: str):
         t = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", t)
         t = re.sub(r"\s*```\s*$", "", t).strip()
     fin = {"final": "", "agreement": "", "differences": "", "speech": ""}
+
+    def take(d):
+        v = d.get("final") or d.get("final_answer") or d.get("answer")
+        if isinstance(v, str) and _usable_final(v):
+            return {
+                "final": v.strip(),
+                "agreement": _sval(d.get("agreement")),
+                "differences": _sval(d.get("differences")),
+                "speech": _sval(d.get("speech"), 320),
+            }
+        return None
+
+    # 1) 본문 전체가 JSON인 경우(가장 흔함)
     s, e = t.find("{"), t.rfind("}")
     if s != -1 and e > s:
         try:
             d = json.loads(t[s:e + 1])
             if isinstance(d, dict):
-                final = d.get("final") or d.get("final_answer") or d.get("answer")
-                if isinstance(final, str) and final.strip():
-                    fin = {
-                        "final": final.strip(),
-                        "agreement": _sval(d.get("agreement")),
-                        "differences": _sval(d.get("differences")),
-                        "speech": _sval(d.get("speech"), 320),
-                    }
+                got = take(d)
+                if got:
+                    fin = got
         except Exception:
             pass
+    # 2) JSON이 여러 개거나 깨졌으면 후보를 모두 살펴 가장 긴 쓸만한 final을 고른다.
     if not fin["final"]:
-        # JSON이 깨졌을 때: final 문자열만 따로 건져 낸다.
-        f = _extract_json_string(t, "final")
-        if f.strip():
+        for c in _json_candidates(t):
+            try:
+                d = json.loads(c)
+            except Exception:
+                continue
+            if isinstance(d, dict):
+                got = take(d)
+                if got and len(got["final"]) > len(fin["final"]):
+                    fin = got
+    # 3) 그래도 없으면 "final": "..." 문자열 후보를 정규식으로 훑는다.
+    if not fin["final"]:
+        cand = _best_json_string(t, "final")
+        if _usable_final(cand):
             fin = {
-                "final": f.strip(),
-                "agreement": _sval(_extract_json_string(t, "agreement")),
-                "differences": _sval(_extract_json_string(t, "differences")),
-                "speech": _sval(_extract_json_string(t, "speech"), 320),
+                "final": cand.strip(),
+                "agreement": _sval(_best_json_string(t, "agreement")),
+                "differences": _sval(_best_json_string(t, "differences")),
+                "speech": _sval(_best_json_string(t, "speech"), 320),
             }
-    if fin["final"]:
+    if fin["final"] and _usable_final(fin["final"]):
         return {
             "final": fin["final"][:MAX_FINAL],
             "agreement": fin["agreement"],
@@ -755,6 +837,11 @@ def _parse_synth(text: str):
             "speech": fin["speech"],
             "format": "json",
         }
+    # JSON을 기대했는데 쓸만한 final이 없으면 None을 돌려 다음 모델로 넘긴다.
+    if '"final"' in t or t.lstrip().startswith("{"):
+        return None
+    if not _usable_final(t):
+        return None
     return {"final": t[:MAX_FINAL], "agreement": "", "differences": "", "speech": "", "format": "text"}
 
 

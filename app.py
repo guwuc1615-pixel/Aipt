@@ -424,6 +424,12 @@ def _ask(provider: str, prompt: str, timeout: float) -> dict:
             # HTTP 헤더는 latin-1만 허용하므로 영문 제목을 쓴다(한글 제목은 UnicodeEncodeError).
             headers["X-Title"] = "aipt"
         payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+        if provider == "openrouter":
+            # reasoning 토큰 때문에 20~33초 걸려 타임아웃 나는 것을 방지한다(0.9초 내외 응답).
+            payload["reasoning"] = {"enabled": False}
+        elif provider == "nvidia":
+            # enable_thinking 끔: 22초 -> 0.5초 내외로 단축.
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         url = cfg["url"]
 
     status, raw, neterr = _http("POST", url, headers, payload, timeout)

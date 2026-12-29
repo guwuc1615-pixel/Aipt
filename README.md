@@ -1,0 +1,83 @@
+# ai피티 — 독립 웹 배포 패키지
+
+다섯 AI(Gemini · Groq · OpenRouter · NVIDIA · Mistral)가 각자 답하고, 헤드 코치가 하나의 최종 답으로 정리해 주는 웹 앱 **ai피티**를
+외부 무료 호스팅(Render 등)에 그대로 올려 `https://...` 주소로 쓰기 위한 패키지예요.
+
+## 들어 있는 파일
+
+| 파일 | 역할 |
+| --- | --- |
+| `app.py` | Flask 백엔드. `/` 에서 `index.html`을 열어 주고, 계정·대화 저장(SQLite), AI 호출, 통합 정리, `/api/health` 헬스체크를 담당해요. |
+| `index.html` | 화면(다크/라이트 UI). 외부 CDN·폰트 없이 인라인 SVG만 써요. |
+| `requirements.txt` | `flask`, `gunicorn` |
+| `Procfile` | gunicorn 실행 명령 |
+| `render.yaml` | Render 블루프린트(무료 플랜, Python 3.12, API 키 5개는 `sync: false`로만 선언) |
+| `.env.example` | 환경변수 이름 예시(값 없음) |
+| `.gitignore` | `data/`, `.env`, `*.db`, `__pycache__/`, `.venv/` 제외 |
+
+> API 키는 코드 어디에도 들어 있지 않아요. 오직 호스팅 서비스의 **환경변수**에서만 읽어요.
+> 필요한 5개: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `MISTRAL_API_KEY`
+
+---
+
+## 1. GitHub에 올리기
+
+Render는 GitHub 저장소를 연결해서 배포해요. (zip 업로드만 되는 곳이면 이 폴더를 그대로 zip으로 올려도 돼요.)
+
+1. github.com에서 **New repository** → 이름 예: `aipt-web` → **Create repository**
+2. 저장소 화면에서 **Add file → Upload files** 를 눌러 이 폴더 안의 파일을 전부 끌어다 놓기
+   - `app.py`, `index.html`, `requirements.txt`, `Procfile`, `render.yaml`, `.env.example`, `.gitignore`, `README.md`
+   - `.env` 파일은 **절대 올리지 마세요.** (실제 키가 들어가는 파일이라 `.gitignore`에도 넣어 두었어요.)
+3. **Commit changes** 클릭
+
+## 2. Render에서 배포하기 (추천)
+
+1. [render.com](https://render.com) 접속 → **Get Started** → GitHub 계정으로 로그인
+2. 대시보드에서 **New +** → **Blueprint** → 방금 만든 저장소 선택 → **Connect**
+3. `render.yaml`을 자동으로 읽어요. 이름이 `aipt-web`인 웹 서비스가 뜨고, `sync: false`로 표시된 5개 키 값을 화면에서 입력하라고 나와요.
+   - `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `MISTRAL_API_KEY` 에 각각의 키를 붙여넣기
+4. **Apply / Deploy** 클릭 → 몇 분 기다리면 배포 완료
+5. 위에 나오는 주소(`https://aipt-web-xxxx.onrender.com`)로 접속!
+   - 주소 끝에 `/api/health` 를 붙여서 `{"ok":true}` 가 보이면 정상이에요.
+
+### Blueprint 없이 수동으로 만들 때
+
+**New + → Web Service** → 저장소 선택 후 아래처럼 설정해도 똑같아요.
+
+- Runtime: **Python 3**
+- Build Command: `pip install -r requirements.txt`
+- Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60`
+- Instance Type: **Free**
+- Environment Variables:
+  - `PYTHON_VERSION` = `3.12.8`
+  - 위 5개 API 키
+
+## (대안) Cloudtype 등 다른 무료 호스팅
+
+GitHub 연결 후 Python 런타임으로 만들고, 시작 명령만
+`gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60`
+로 넣으면 돼요. 환경변수 5개는 똑같이 넣어 주세요. (`PORT` 환경변수는 호스팅이 자동으로 넣어 주는 값을 그대로 써요.)
+
+---
+
+## ⚠️ 꼭 알아 둘 점 (Render 무료 플랜)
+
+- **15분 동안 아무도 안 들어오면 자동 슬립(sleep)** 돼요. 다시 들어가면 깨어나는 데 **약 30~50초** 걸려서 첫 화면이 조금 늦게 떠요. 두 번째부터는 빨라요.
+- 무료 플랜은 디스크가 임시(휘발성)라 서비스가 재시작·재배포되면 `data/aipt.db`가 새로 만들어져요. 즉 **가입해 둔 계정과 저장된 대화가 초기화**돼요. (AI 키는 환경변수라 그대로 남아요.)
+  - 대화를 오래 보관하고 싶으면 Render 유료 디스크( Persistent Disk )나 외부 DB가 필요해요.
+- API 키가 없거나 잘못되면 화면에 "서버 환경변수에 API 키가 설정되지 않았어" 안내가 뜨고, 상태 점이 **연결 대기**로 표시돼요. Render → 서비스 → **Environment**에서 키를 넣고 저장하면 자동으로 다시 배포돼요.
+- 키를 바꾸거나 다시 배포할 때는 Render 대시보드의 **Manual Deploy → Deploy latest commit** 또는 저장소에 새 커밋을 푸시하면 돼요.
+- 화면에 보이는 5개 키 발급처(무료): Google AI Studio(Gemini), Groq Console, OpenRouter, NVIDIA NIM, Mistral La Plateforme. 키를 채팅·코드·깃허브에 직접 붙여 넣지 말고 호스팅 환경변수에만 넣어 주세요.
+
+## 로컬에서 미리 켜 보기 (선택)
+
+```bash
+cd aipt-web
+pip install -r requirements.txt
+export GEMINI_API_KEY=... GROQ_API_KEY=... OPENROUTER_API_KEY=... NVIDIA_API_KEY=... MISTRAL_API_KEY=...
+PORT=5000 python3 app.py
+# 브라우저에서 http://localhost:5000
+```
+
+- `PORT`: 서버 포트(기본 5000)
+- `DATA_DIR`: SQLite 저장 폴더(기본 `./data`, 없으면 자동 생성)

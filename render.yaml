@@ -1,0 +1,27 @@
+# Render Blueprint — ai피티 독립 웹 배포 설정
+# GitHub 저장소 루트에 이 파일을 두고 Render에서 New > Blueprint로 연결하면 아래 설정이 자동으로 적용돼요.
+# API 키는 여기에 적지 않고 sync: false로만 선언해서 Render 화면에서 직접 입력하게 합니다.
+services:
+  - type: web
+    name: aipt-web
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false

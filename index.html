@@ -848,26 +848,30 @@ header.top {
 
   // ------------------------------------------------------------- 마크다운(안전)
   // 모든 글자는 textContent로만 넣는다. HTML 문자열을 innerHTML로 넣지 않는다 → XSS 불가.
-  function appendInline(parent, text) {
+  function appendInlineCode(parent, text) {
     var parts = String(text == null ? '' : text).split(/(`[^`\n]+`)/g);
     parts.forEach(function (part) {
-      if (part.length >= 2 && part.charAt(0) === '`' && part.charAt(part.length - 1) === '`' && part.length > 2) {
+      if (part.length > 2 && part.charAt(0) === '`' && part.charAt(part.length - 1) === '`') {
         var c = document.createElement('code');
         c.textContent = part.slice(1, -1);
         parent.appendChild(c);
-        return;
+      } else if (part) {
+        // *기울임* 표시는 글자만 남긴다.
+        parent.appendChild(document.createTextNode(part.replace(/\*([^*\n]{1,60})\*/g, '$1')));
       }
-      var segs = part.split(/(\*\*[^*]+\*\*)/g);
-      segs.forEach(function (s) {
-        if (s.length > 4 && s.slice(0, 2) === '**' && s.slice(-2) === '**') {
-          var b = document.createElement('strong');
-          appendInline(b, s.slice(2, -2));
-          parent.appendChild(b);
-        } else if (s) {
-          // *기울임*은 안전하게 굵게까지는 아니고 그대로 둔다(별표가 많아 오해가 있음).
-          parent.appendChild(document.createTextNode(s.replace(/\*([^*\n]{1,60})\*/g, '$1')));
-        }
-      });
+    });
+  }
+  function appendInline(parent, text) {
+    // 굵게(**) 안에 `코드`가 들어 있어도(예: **`list.reverse()`**) 제대로 그리도록 **를 먼저 나눈다.
+    var segs = String(text == null ? '' : text).split(/(\*\*[^*]+\*\*)/g);
+    segs.forEach(function (s) {
+      if (s.length > 4 && s.slice(0, 2) === '**' && s.slice(-2) === '**') {
+        var b = document.createElement('strong');
+        appendInlineCode(b, s.slice(2, -2));
+        parent.appendChild(b);
+      } else if (s) {
+        appendInlineCode(parent, s);
+      }
     });
   }
 
@@ -1327,14 +1331,18 @@ header.top {
         hasNotes = true;
         var d1 = document.createElement('div');
         var b1 = document.createElement('b'); b1.textContent = '한목소리';
-        d1.append(b1, document.createTextNode(f.agreement));
+        var t1 = document.createElement('span');
+        appendInline(t1, f.agreement);
+        d1.append(b1, t1);
         notes.append(d1);
       }
       if (f.differences) {
         hasNotes = true;
         var d2 = document.createElement('div');
         var b2 = document.createElement('b'); b2.textContent = '갈리는 점';
-        d2.append(b2, document.createTextNode(f.differences));
+        var t2 = document.createElement('span');
+        appendInline(t2, f.differences);
+        d2.append(b2, t2);
         notes.append(d2);
       }
       if (f.search_used && f.search_results && f.search_results.length) {

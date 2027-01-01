@@ -1881,6 +1881,15 @@ def _generate_image_pollinations(prompt: str, ref_image: str | None, timeout: fl
         if "timeout" in msg.lower() or "timed out" in msg.lower():
             return None, {"code": "timeout", "status": None, "message": "그림을 그리다가 시간이 너무 오래 걸렸어요. 다시 시도해 줘."}
         return None, {"code": "network", "status": None, "message": "그림 생성 서버에 연결하지 못했어요."}
+    # Pollinations는 가끔 503 같은 비-200 상태로도 정상 JPEG 본문을 보낸다(2027-01-02 실측: HTTP 503 + image/jpeg).
+    # 본문이 실제 이미지이고 Content-Type도 image/*면 성공으로 받는다.
+    ct = (ctype or "").split(";")[0].strip().lower()
+    mime = _image_magic_mime(body)
+    if ct.startswith("image/") and mime:
+        if len(body) > 8_000_000:
+            return None, {"code": "too_large", "status": status, "message": "만든 그림 크기가 너무 커요."}
+        used_model = str(hs.get("x-model-used") or "sana").strip() or "sana"
+        return {"mime": mime, "b64": base64.b64encode(body).decode("ascii"), "text": "", "model": f"pollinations/{used_model}"}, None
     if status == 402:
         txt = body.decode("utf-8", "replace")
         retry = str(hs.get("retry-after") or "").strip()
@@ -1894,15 +1903,8 @@ def _generate_image_pollinations(prompt: str, ref_image: str | None, timeout: fl
     if status != 200:
         detail = _error_from(body.decode("utf-8", "replace")) if body else ""
         return None, {"code": "http", "status": status,
-                      "message": "그림 생성 서버가 그림을 만들지 못했어요. (" + (detail or f"HTTP {status}")[:120] + ")"}
-    ct = (ctype or "").split(";")[0].strip().lower()
-    mime = _image_magic_mime(body)
-    if not ct.startswith("image/") or not mime:
-        return None, {"code": "bad_response", "status": status, "message": "그림 생성 서버가 이미지가 아닌 응답을 보냈어요."}
-    if len(body) > 8_000_000:
-        return None, {"code": "too_large", "status": status, "message": "만든 그림 크기가 너무 커요."}
-    used_model = str(hs.get("x-model-used") or "sana").strip() or "sana"
-    return {"mime": mime, "b64": base64.b64encode(body).decode("ascii"), "text": "", "model": f"pollinations/{used_model}"}, None
+                      "message": f"그림 생성 서버가 그림을 만들지 못했어요. (HTTP {status}" + (f" · {detail[:100]}" if detail else "") + ")"}
+    return None, {"code": "bad_response", "status": status, "message": "그림 생성 서버가 이미지가 아닌 응답을 보냈어요."}
 
 
 def _public_base_url() -> str:

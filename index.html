@@ -109,17 +109,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   outline-offset: 2px;
 }
 
-/* ---------------------------------------------------- 배경: 검정 + 하단 파랑 글로우 */
+/* ---------------------------------------------------- 배경: 검정 + 위로 더 올라온 파랑 글로우 */
 .bg-glow {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background:
-    radial-gradient(135% 72% at 50% 120%, #2C59DE 0%, rgba(28,58,162,.8) 17%, rgba(16,34,98,.52) 35%, rgba(8,14,36,.24) 54%, rgba(5,7,11,0) 72%),
-    radial-gradient(72% 36% at 50% 109%, rgba(126,170,255,.42) 0%, rgba(60,110,255,0) 70%);
+    radial-gradient(130% 86% at 50% 103%, #3767F2 0%, rgba(40,78,212,.86) 16%, rgba(23,48,136,.58) 34%, rgba(12,22,54,.28) 55%, rgba(5,7,11,0) 78%),
+    radial-gradient(80% 54% at 50% 95%, rgba(146,186,255,.52) 0%, rgba(74,124,255,0) 74%);
   transition: opacity .35s ease;
 }
 :root[data-mode="light"] .bg-glow {
   background:
-    radial-gradient(130% 66% at 50% 116%, rgba(70,120,255,.3) 0%, rgba(120,160,255,.16) 30%, rgba(246,248,253,0) 68%);
+    radial-gradient(130% 78% at 50% 101%, rgba(78,128,255,.36) 0%, rgba(120,160,255,.2) 32%, rgba(246,248,253,0) 72%);
 }
 body::after {
   content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
@@ -149,7 +149,7 @@ body::after {
 /* ------------------------------------------------------------ 사이드바(드로어) */
 .sidebar {
   position: fixed; top: 0; left: 0; bottom: 0; z-index: 70;
-  width: min(88vw, 330px);
+  width: min(82vw, 300px);
   display: flex; flex-direction: column;
   background: var(--sb-bg);
   -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%);
@@ -340,20 +340,13 @@ header.top[data-scrolled="true"] {
 /* ------------------------------------------------------------------ 피드 */
 .feed {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  -webkit-overflow-scrolling: touch; padding: 10px 0 28px;
+  -webkit-overflow-scrolling: touch; padding: 10px 0 40px;
   scroll-behavior: smooth;
 }
 .feed > .wrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 100%; }
 
 /* 첫 화면 */
 .welcome { display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(44px, 15vh, 132px) 6px 20px; }
-.welcome-mark {
-  width: 88px; height: 88px; margin-bottom: 18px; display: grid; place-items: center;
-  animation: markFloatIn .65s cubic-bezier(.2,.9,.3,1) both;
-  filter: drop-shadow(0 0 30px rgba(96,140,255,.5));
-}
-.welcome-mark svg { width: 100%; height: 100%; }
-@keyframes markFloatIn { from { opacity: 0; transform: translateY(10px) scale(.82) rotate(-8deg); } to { opacity: 1; transform: none; } }
 .welcome-brand { display: none; }
 .welcome-title { margin: 0 0 10px; font-size: clamp(32px, 9vw, 42px); font-weight: 800; letter-spacing: -.035em; line-height: 1.2; }
 .welcome-sub { margin: 0; color: var(--ink-2); font-size: 16.5px; line-height: 1.6; word-break: keep-all; }
@@ -509,7 +502,7 @@ header.top[data-scrolled="true"] {
 .relay p { margin: 0; }
 
 /* ---------------------------------------------------------- 하단 입력바 */
-.composer { flex: none; position: relative; z-index: 20; padding: 4px 0 calc(12px + env(safe-area-inset-bottom)); background: transparent; }
+.composer { flex: none; position: relative; z-index: 20; padding: 4px 0 calc(20px + env(safe-area-inset-bottom)); background: transparent; }
 .composer .wrap { display: flex; flex-direction: column; gap: 6px; }
 .composer-inner { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
@@ -950,7 +943,6 @@ header.top[data-scrolled="true"] {
     <main id="feed" class="feed">
       <div class="wrap">
         <section id="welcome" class="welcome">
-          <div class="welcome-mark" aria-hidden="true"><svg viewBox="0 0 96 96"><use href="#sparkMark"/></svg></div>
           <h1 class="welcome-title">ai피티</h1>
           <p class="welcome-sub">네 AI가 각자 답하고, 하나로 정리해 드려요.</p>
           <button id="startBtn" class="start-btn" type="button">시작하기</button>
@@ -1011,15 +1003,15 @@ header.top[data-scrolled="true"] {
               <svg class="pm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
             <div class="pm-sep"></div>
-            <button id="pm-search" class="pm-item" type="button" role="menuitemcheckbox" aria-checked="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-              <span class="pm-txt">웹에서 찾기<span class="pm-sub">최신 뉴스 참고</span></span>
-              <svg class="pm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div class="pm-sep"></div>
             <button id="pm-draw" class="pm-item" type="button" role="menuitem">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.8 4.7 4.7 1.8-4.7 1.8L12 16.5l-1.8-4.7L5.5 10l4.7-1.8L12 3.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
               <span class="pm-txt">그림 만들어 달라고 하기<span class="pm-sub">"고양이 그려 줘"처럼 물어보면 돼요</span></span>
+            </button>
+            <div class="pm-sep"></div>
+            <button id="pm-search" class="pm-item" type="button" role="menuitemcheckbox" aria-checked="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <span id="pmSearchTxt" class="pm-txt">최신 정보 끄기<span id="pmSearchSub" class="pm-sub">지금은 최신 뉴스·정보를 함께 찾아요</span></span>
+              <svg class="pm-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
 
@@ -1224,7 +1216,7 @@ header.top[data-scrolled="true"] {
 
   var attached = null;      // { mime, data, preview }
   var selectedMode = null;  // 'fast' | 'detail' | 'idea' | 'code' | null
-  var searchOn = false;
+  var searchOn = true;   // 최신 정보(웹 검색) 기본 켜짐 — + 메뉴 맨 아래 '최신 정보 끄기'로 끌 수 있다
 
   // ------------------------------------------------------------- 유틸
   function fmtMs(ms) {
@@ -1737,8 +1729,8 @@ header.top[data-scrolled="true"] {
       copy.disabled = true;
       notes.hidden = true;
       if (imageMode && !asst.imageFailed) {
-        meta.textContent = '사진 그리는 중…';
-        body.innerHTML = '<div class="progress-line"><span class="pulse-dot"></span><span>사진을 그리는 중…</span></div><div class="gen-skel"></div>';
+        meta.textContent = asst.editReq ? '사진 편집 중…' : '사진 그리는 중…';
+        body.innerHTML = '<div class="progress-line"><span class="pulse-dot"></span><span>' + (asst.editReq ? '사진을 편집하는 중…' : '사진을 그리는 중…') + '</span></div><div class="gen-skel"></div>';
         return;
       }
       var c = counts();
@@ -1783,7 +1775,7 @@ header.top[data-scrolled="true"] {
         return;
       }
       if (f.image_url) {
-        meta.textContent = '그림 완성';
+        meta.textContent = asst.editReq ? '편집 완성' : '그림 완성';
         body.innerHTML = '';
         var fig = document.createElement('div');
         fig.className = 'final-image';
@@ -2756,6 +2748,18 @@ header.top[data-scrolled="true"] {
     return true;
   }
 
+  // 사진을 붙인 상태에서 편집을 부탁하는 말인지 판별한다("이거 좀 다듬어 줘", "배경 바꿔 줘", "사람 지워 줘" 등).
+  function isImageEditRequest(text) {
+    var s = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!s) return false;
+    var strong = /(다듬|보정해|보정\s|편집해|편집\s|수정해|수정\s|리터치|합성|바꿔|바꾸|변경해|변경\s|넣어|넣기|추가해|없애|없에|지워|제거|빼\s*줘|옮겨|옮기|이동시|키워|크게\s*(만들|해)|작게\s*(만들|해)|줄여|늘려|회전|잘라|만화로|그림으로|일러스트로|스타일로|느낌으로|색감|색깔\s*(바|을|로)|배경\s*(바|을|으로|지워)|업스케일|고화질로|화질\s*(좋|개선|높)|더\s*예쁘게|예쁘게|자연스럽게|edit\b|remove\b|erase\b|replace\b|change\b|add\b|put\b|move\b|turn\b.*\binto\b|make\s+(it|this|the)\b|background\b|retouch|upscale|inpaint|outpaint)/i;
+    if (!strong.test(s)) return false;
+    // "이 사진 배경 뭐야?" 같은 단순 질문은 편집이 아니라 사진 분석으로 보낸다.
+    var cmds = /(다듬|보정해|편집해|수정해|바꿔|바꾸|변경해|넣어|추가해|없애|지워|제거|빼\s*줘|옮겨|옮기|키워|줄여|늘려|회전|잘라|만들어|해\s*줘|해줘|해\s*주세요)/;
+    if (/(뭐|무엇|뭔|무슨|어디|누구|어때|알려|설명|분석|읽어|추천|평가|인식)/.test(s) && !cmds.test(s)) return false;
+    return true;
+  }
+
   function sendQuestion(raw, opts) {
     opts = opts || {};
     var q = (raw != null ? String(raw) : inputEl.value).trim();
@@ -2779,11 +2783,12 @@ header.top[data-scrolled="true"] {
       closeSidebar();
     }
 
-    var imgReq = !image && isImageRequest(q);
+    var editReq = !!(image && isImageEditRequest(q));
+    var imgReq = editReq || (!image && isImageRequest(q));
     var asst = {
       id: 'live-' + Date.now(), role: 'assistant', q: q, image: image, mode: mode || '', search: !!search,
       state: 'asking', done: false, providers: {}, final: null, synth: null, threadId: null,
-      imageMode: imgReq, imageFailed: false, imageError: '',
+      imageMode: imgReq, editReq: editReq, imageFailed: false, imageError: '',
       onFinal: opts.onFinal || null
     };
     activeAsst = asst;
@@ -2834,7 +2839,9 @@ header.top[data-scrolled="true"] {
       var ctl = new AbortController();
       var timer = setTimeout(function () { ctl.abort(); }, 60000);
       aView.setLoading();
-      api('api/image/generate', { method: 'POST', body: { prompt: q, thread_id: tid }, signal: ctl.signal }).then(function (r) {
+      var genBody = { prompt: q, thread_id: tid };
+      if (editReq && image && image.mime && image.data) genBody.image = { mime: image.mime, data: image.data };
+      api('api/image/generate', { method: 'POST', body: genBody, signal: ctl.signal }).then(function (r) {
         clearTimeout(timer);
         if (r.status === 401) return { ok: false, error: 'unauthorized', message: '다시 로그인해 줘.' };
         return r.data || { ok: false, message: 'HTTP ' + r.status };
@@ -3087,6 +3094,13 @@ header.top[data-scrolled="true"] {
     var ps = $('pm-search');
     ps.classList.toggle('active', !!searchOn);
     ps.setAttribute('aria-checked', searchOn ? 'true' : 'false');
+    var pst = $('pmSearchTxt'), pss = $('pmSearchSub');
+    if (pst) {
+      var main = searchOn ? '최신 정보 끄기' : '최신 정보 켜기';
+      var sub = searchOn ? '지금은 최신 뉴스·정보를 함께 찾아요' : '끄면 웹 검색을 건너뛰어요';
+      pst.childNodes[0].nodeValue = main;
+      if (pss) pss.textContent = sub;
+    }
   }
   btnPlus.addEventListener('click', function (ev) {
     ev.stopPropagation();

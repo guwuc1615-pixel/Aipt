@@ -20,6 +20,9 @@
   사진을 못 보는 코치로 표시한다. 글 질문은 4개 모두 기존 모델로 답한다.
 - 질문 모드(fast/detail/idea/code)와 웹 검색(Google 뉴스 RSS, 키 불필요)은 통합 정리
   단계의 프롬프트에 반영한다.
+- 그림 생성/편집(POST /api/image/generate): 텍스트 AI로 상세 영어 프롬프트를 다듬고 Gemini
+  이미지 모델을 먼저 시도한 뒤, 실패하면 Pollinations 무료 API(키 불필요, 768x768, 45초에 1장)로
+  폴백한다. 첨부 사진이 있으면 Pollinations 참고 사진(img2img)으로 다시 그린다.
 """
 
 
@@ -71,9 +74,44 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 # Gemini 이미지 생성(2027-01 공식 문서 기준): generateContent + responseModalities ["TEXT","IMAGE"].
 # 무료 등급에서는 아직 이미지 모델이 제공되지 않으므로(유료 등급 전용) 실패하면 이유를 돌려주고
 # 프론트는 일반 텍스트 답변으로 폴백한다. GEMINI_IMAGE_MODEL 환경변수로 모델을 바꿀 수 있다.
-IMAGE_GEN_TIMEOUT = 40.0
+IMAGE_GEN_TIMEOUT = 25.0   # Gemini 이미지 1회 시도 상한(전체 50초 예산 안에서)
 MAX_IMAGE_PROMPT = 1000
 IMAGE_MODELS_FALLBACK = ("gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
+
+# 무료 이미지 폴백(Pollinations 클래식 경로): 키·결제 없이 동작하지만 IP당 45초에 1장,
+# 모델은 sana 하나뿐이고 출력은 768x768로 맞춰지며 우하단에 pollinations.ai 워터마크가 박힌다
+# (2027-01-02 실측: width=1024 요청도 768x768로 돌아오고 nologo=true는 무시됨).
+POLLINATIONS_BASE = "https://image.pollinations.ai/prompt"
+POLLINATIONS_SIZE = 768
+POLLINATIONS_TIMEOUT = 35.0
+POLLINATIONS_DATAURL_MAX = 14000   # 이보다 짧은 참조 사진은 data URL로 바로 전달
+POLLINATIONS_RATE_WAIT = 45
+IMAGE_TOTAL_BUDGET = 50.0          # 라우트 전체 예산(초). gunicorn --timeout 60 안에 들어온다.
+IMAGE_PROMPT_ENHANCE_BUDGET = 10.0 # 텍스트 AI로 그림 프롬프트 다듬기에 주는 전체 예산(초)
+IMAGE_PROMPT_ENHANCE_TRY_TIMEOUT = 6.0
+IMAGE_PROMPT_ENHANCE_ORDER = ("groq", "gemini", "openrouter", "nvidia")
+MAX_IMAGE_PROMPT_ENHANCED = 700
+
+IMAGE_PROMPT_ENHANCE_INSTRUCTION = """You are an expert prompt engineer for text-to-image AI models.
+Rewrite the user's request into ONE detailed English prompt that will produce a high-quality image.
+Rules:
+- Reply with the prompt text only. No quotes, no explanation, no "Prompt:" prefix, no markdown.
+- Include the main subject, setting/background, composition and camera angle, lighting, color palette, art style, and fine details.
+- Use English only, even if the request is in another language.
+- Keep it under 60 words.
+- End with: high quality, highly detailed, sharp focus, no text, no watermark.
+User request: """
+
+IMAGE_EDIT_ENHANCE_INSTRUCTION = """You are an expert prompt engineer for AI photo editing models.
+The user attached a photo and wants to edit it. Rewrite the request into ONE detailed English editing instruction.
+Rules:
+- Reply with the instruction text only. No quotes, no explanation, no "Prompt:" prefix, no markdown.
+- Start with "Edit the attached photo:" and describe clearly what to change, add or remove.
+- Say to keep the rest of the photo (the subject, pose and remaining background) the same.
+- Add quality guidance: photorealistic, natural lighting, sharp focus, high quality, highly detailed, no text, no watermark.
+- Use English only, even if the request is in another language.
+- Keep it under 60 words.
+User request: """
 
 # 모델명은 multi-ai/providers.py에서 2026-12-29 실제 호출로 검증된 기본 모델을 그대로 쓴다.
 PROVIDERS = {
@@ -752,6 +790,49 @@ def _http(method: str, url: str, headers: dict, payload, timeout: float):
     if th.is_alive():
         return None, "", "timeout"
     return box.get("v", (None, "", "timeout"))
+
+
+def _http_bytes_once(url: str, headers: dict, timeout: float):
+    req = urllib.request.Request(url, method="GET", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+            hs = {k.lower(): v for k, v in resp.headers.items()}
+            return int(resp.status), data, resp.headers.get("Content-Type", ""), hs, None
+    except urllib.error.HTTPError as e:
+        try:
+            data = e.read()
+        except Exception:
+            data = b""
+        hs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
+        ct = e.headers.get("Content-Type", "") if e.headers else ""
+        return int(e.code), data, ct, hs, None
+    except urllib.error.URLError as e:
+        return None, b"", "", {}, f"URLError: {getattr(e, 'reason', e)}"
+    except TimeoutError:
+        return None, b"", "", {}, "timeout"
+    except OSError as e:
+        msg = str(e)
+        if "timed out" in msg.lower():
+            return None, b"", "", {}, "timeout"
+        return None, b"", "", {}, f"{type(e).__name__}: {msg}"
+    except Exception as e:  # noqa: BLE001
+        return None, b"", "", {}, f"{type(e).__name__}: {e}"
+
+
+def _http_bytes(url: str, headers: dict, timeout: float):
+    """이미지 같은 바이너리 GET용. (status, bytes, content_type, headers, neterr) 반환."""
+    box: dict = {}
+
+    def run():
+        box["v"] = _http_bytes_once(url, headers, timeout)
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        return None, b"", "", {}, "timeout"
+    return box.get("v", (None, b"", "", {}, "timeout"))
 
 
 def _error_from(raw: str) -> str:
@@ -1635,22 +1716,31 @@ def _image_error(code: int | None, raw: str, neterr: str | None) -> dict:
     return {"code": "http", "status": code, "message": "사진을 만들지 못했어요. (" + (detail or f"HTTP {code}")[:120] + ")"}
 
 
-def _generate_image_gemini(prompt: str, key: str) -> tuple[dict | None, dict | None]:
-    """Gemini generateContent(IMAGE) 호출. 성공: ({mime,b64,text,model}, None), 실패: (None, error)."""
+def _generate_image_gemini(prompt: str, key: str, image_mime: str | None = None, image_b64: str | None = None,
+                           timeout: float | None = None) -> tuple[dict | None, dict | None]:
+    """Gemini generateContent(IMAGE) 호출. 성공: ({mime,b64,text,model}, None), 실패: (None, error).
+
+    첨부 사진(image_mime/image_b64)을 함께 보내면 Gemini 이미지 편집 요청이 된다.
+    """
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": key,
         "User-Agent": USER_AGENT,
     }
+    parts: list[dict] = []
+    if image_mime and image_b64:
+        parts.append({"inline_data": {"mime_type": image_mime, "data": image_b64}})
+    parts.append({"text": prompt})
     payload = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
     }
+    wait = timeout if (timeout and timeout > 0) else IMAGE_GEN_TIMEOUT
     last_err: dict | None = None
     for model in _image_models():
         mid = urllib.parse.quote(model, safe="-_.:")
         url = f"{GEMINI_BASE}/{mid}:generateContent"
-        status, raw, neterr = _http("POST", url, headers, payload, IMAGE_GEN_TIMEOUT)
+        status, raw, neterr = _http("POST", url, headers, payload, wait)
         if status != 200:
             err = _image_error(status, raw, neterr)
             # 모델 이름이 없거나 바뀐 경우에만 다음 후보 모델을 시도한다.
@@ -1695,17 +1785,190 @@ def _generate_image_gemini(prompt: str, key: str) -> tuple[dict | None, dict | N
     return None, last_err or {"code": "no_model", "status": 404, "message": "사진 생성 모델을 찾지 못했어요."}
 
 
+# ------------------------------------------------------------------ 이미지 폴백(Pollinations) + 프롬프트 다듬기
+def _clean_enhanced_prompt(raw: str) -> str:
+    """텍스트 AI가 만든 그림용 프롬프트를 정리한다. 못 쓸 출력이면 빈 문자열."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", s).strip()
+    s = " ".join(s.split())
+    s = s.strip().strip("\"'`“”‘’").strip()
+    s = re.sub(r"^(?:image\s+prompt|final\s+prompt|prompt|editing\s+instruction|instruction)\s*[:\-]\s*", "", s, flags=re.I)
+    s = s.strip().strip("\"'`“”‘’").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if any(x in low[:70] for x in ("i can't", "i cannot", "i'm unable", "i am unable", "sorry", "as an ai", "cannot generate", "can't generate")):
+        return ""
+    if re.search(r"[\uac00-\ud7a3\u3130-\u318f]", s):   # 한국어가 섞였으면 영어 프롬프트가 아니다
+        return ""
+    if len(re.findall(r"[A-Za-z]", s)) < 8:
+        return ""
+    if len(s) > MAX_IMAGE_PROMPT_ENHANCED:
+        s = s[:MAX_IMAGE_PROMPT_ENHANCED].rstrip(" ,.;") + "…"
+    return s
+
+
+def _enhance_image_prompt(prompt: str, edit: bool = False, budget: float = 0.0) -> tuple[str, str]:
+    """연결된 무료 텍스트 AI로 그림 생성용 상세 영어 프롬프트를 만든다.
+
+    성공: (다듬은 문구, 'provider:model'), 실패: (원래 요청, '').
+    """
+    base = (prompt or "").strip()
+    if not base:
+        return "", ""
+    keys = _keys()
+    order = [p for p in IMAGE_PROMPT_ENHANCE_ORDER if keys.get(p)]
+    if not order:
+        return base, ""
+    ask = (IMAGE_EDIT_ENHANCE_INSTRUCTION if edit else IMAGE_PROMPT_ENHANCE_INSTRUCTION) + base
+    wait_total = budget if budget and budget > 0 else IMAGE_PROMPT_ENHANCE_BUDGET
+    deadline = time.monotonic() + wait_total
+    for pid in order:
+        remain = deadline - time.monotonic()
+        if remain <= 1.0:
+            break
+        try:
+            res = _ask(pid, ask, min(IMAGE_PROMPT_ENHANCE_TRY_TIMEOUT, remain))
+        except Exception:  # noqa: BLE001
+            continue
+        if not (isinstance(res, dict) and res.get("ok")):
+            continue
+        cleaned = _clean_enhanced_prompt(res.get("text") or "")
+        if cleaned:
+            return cleaned, f"{pid}:{res.get('model') or ''}"
+    return base, ""
+
+
+def _image_magic_mime(data: bytes) -> str:
+    """받은 바이트가 실제 이미지인지 매직 넘버로 확인해 MIME을 돌려준다(아니면 '')."""
+    if not data or len(data) < 100:
+        return ""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
+
+
+def _generate_image_pollinations(prompt: str, ref_image: str | None, timeout: float) -> tuple[dict | None, dict | None]:
+    """Pollinations 무료 이미지 API(GET). 성공: ({mime,b64,text,model}, None), 실패: (None, error).
+
+    ref_image가 있으면 참고 사진으로 편집(img2img)을 시도한다(data URL 또는 공개 URL).
+    무료 한도는 IP(네트워크)당 45초에 1장이라 402 FREE_LIMIT가 오면 남은 초를 알려 준다.
+    """
+    q = urllib.parse.quote(prompt, safe="")
+    params = [
+        ("width", str(POLLINATIONS_SIZE)),
+        ("height", str(POLLINATIONS_SIZE)),
+        ("nologo", "true"),
+        ("quality", "high"),
+        ("seed", str(secrets.randbelow(900_000_000) + 1)),
+    ]
+    if ref_image:
+        params.append(("image", ref_image))
+    query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote, safe="")
+    url = f"{POLLINATIONS_BASE}/{q}?{query}"
+    headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
+    status, body, ctype, hs, neterr = _http_bytes(url, headers, max(5.0, timeout))
+    if status is None:
+        msg = str(neterr or "")
+        if "timeout" in msg.lower() or "timed out" in msg.lower():
+            return None, {"code": "timeout", "status": None, "message": "그림을 그리다가 시간이 너무 오래 걸렸어요. 다시 시도해 줘."}
+        return None, {"code": "network", "status": None, "message": "그림 생성 서버에 연결하지 못했어요."}
+    if status == 402:
+        txt = body.decode("utf-8", "replace")
+        retry = str(hs.get("retry-after") or "").strip()
+        if not retry.isdigit():
+            m = re.search(r"Retry after (\d+)s", txt)
+            retry = m.group(1) if m else ""
+        n = int(retry) if retry.isdigit() else 0
+        when = f"약 {n}초 뒤에" if n > 0 else f"{POLLINATIONS_RATE_WAIT}초쯤 뒤에"
+        return None, {"code": "rate_limit", "status": 402,
+                      "message": f"무료 그림은 45초에 1장만 만들 수 있어서 지금은 한도가 찼어요. {when} 다시 시도해 줘."}
+    if status != 200:
+        detail = _error_from(body.decode("utf-8", "replace")) if body else ""
+        return None, {"code": "http", "status": status,
+                      "message": "그림 생성 서버가 그림을 만들지 못했어요. (" + (detail or f"HTTP {status}")[:120] + ")"}
+    ct = (ctype or "").split(";")[0].strip().lower()
+    mime = _image_magic_mime(body)
+    if not ct.startswith("image/") or not mime:
+        return None, {"code": "bad_response", "status": status, "message": "그림 생성 서버가 이미지가 아닌 응답을 보냈어요."}
+    if len(body) > 8_000_000:
+        return None, {"code": "too_large", "status": status, "message": "만든 그림 크기가 너무 커요."}
+    used_model = str(hs.get("x-model-used") or "sana").strip() or "sana"
+    return {"mime": mime, "b64": base64.b64encode(body).decode("ascii"), "text": "", "model": f"pollinations/{used_model}"}, None
+
+
+def _public_base_url() -> str:
+    env = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if env:
+        return env
+    try:
+        proto = (request.headers.get("X-Forwarded-Proto") or request.scheme or "https").split(",")[0].strip()
+        host = (request.host or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not host:
+        return ""
+    return f"{proto}://{host}"
+
+
+def _edit_reference(mime: str, b64: str) -> tuple[str | None, str | None]:
+    """편집 입력으로 넘길 참고 사진. (참조 문자열, 임시 저장 파일명|None).
+
+    작은 사진은 data URL로 바로 넘긴다(Pollinations가 data URL을 받는 것을 실측 확인).
+    큰 사진은 URL이 너무 길어지므로 DATA_DIR/generated/<hex>.<ext>에 잠깐 저장해
+    /api/images/<name> 공개 주소로 넘기고, 요청이 끝나면 지운다.
+    """
+    data_url = f"data:{mime};base64,{b64}"
+    if len(data_url) <= POLLINATIONS_DATAURL_MAX:
+        return data_url, None
+    ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime)
+    base = _public_base_url()
+    if not ext or not base.lower().startswith("https://") or "localhost" in base or "127.0.0.1" in base:
+        # 공개 URL을 만들 수 없는 환경(로컬 테스트 등)에서는 긴 data URL을 그대로 보내지 못한다.
+        return None, None
+    try:
+        raw = base64.b64decode(re.sub(r"\s+", "", b64), validate=True)
+    except Exception:  # noqa: BLE001
+        return None, None
+    name = secrets.token_hex(12) + "." + ext
+    try:
+        with open(os.path.join(_images_dir(), name), "wb") as f:
+            f.write(raw)
+    except Exception:  # noqa: BLE001
+        return None, None
+    return base + "/api/images/" + name, name
+
+
 # ------------------------------------------------------------------ 라우트: AI 호출
 @app.post("/api/image/generate")
 def generate_image_route():
-    """그림 그리기 요청 → Gemini 이미지 생성 → DATA_DIR/generated 에 저장 → 스레드에 기록."""
+    """그림 그리기·사진 편집 → (키가 되면) Gemini → Pollinations 무료 폴백 → DATA_DIR/generated 저장 → 스레드 기록."""
+    t_start = time.monotonic()
     conn = _db()
+    temp_ref_name = None
     try:
         user = _auth_user(conn)
         if not user:
             return _unauth()
         body = request.get_json(silent=True) or {}
         prompt = " ".join(str(body.get("prompt") or "").split())[:MAX_IMAGE_PROMPT]
+        raw_img = body.get("image")
+        ref_mime, ref_b64, ref_err = (None, "", None)
+        if raw_img:
+            ref_mime, ref_b64, ref_err = _clean_image(raw_img)
+            if ref_err:
+                return jsonify(ok=False, error=ref_err, message="첨부한 사진을 읽지 못했어요. JPG·PNG·WEBP 사진으로 다시 보내 줘."), 200
+        is_edit = bool(ref_mime and ref_b64)
+        if not prompt and is_edit:
+            prompt = "첨부한 사진을 자연스럽게 다듬어 줘."
         if not prompt:
             return jsonify(ok=False, error="empty_prompt", message="무엇을 그릴지 말해 줘."), 400
         tid = body.get("thread_id")
@@ -1717,13 +1980,42 @@ def generate_image_route():
             own = conn.execute("SELECT id FROM threads WHERE id=? AND user_id=?", (tid, user["id"])).fetchone()
             if not own:
                 return jsonify(ok=False, error="not_found", message="대화를 찾을 수 없어."), 404
+
+        # 1) 짧은 한국어 요청을 그림 모델에 맞는 상세 영어 프롬프트로 다듬는다(실패하면 원래 요청 그대로).
+        elapsed = time.monotonic() - t_start
+        enh_budget = min(IMAGE_PROMPT_ENHANCE_BUDGET, max(0.0, IMAGE_TOTAL_BUDGET - elapsed - 15.0))
+        used_prompt, enh_by = prompt, ""
+        if enh_budget >= 1.5:
+            used_prompt, enh_by = _enhance_image_prompt(prompt, edit=is_edit, budget=enh_budget)
+        if not used_prompt:
+            used_prompt = prompt
+
+        # 2) Gemini 이미지 모델(키가 유료 등급이면 성공) → 실패하면(무료 키 429 등) Pollinations 폴백.
+        result, err = None, None
+        gemini_err = None
         key = _keys().get("gemini", "")
-        if not key:
-            return jsonify(ok=False, error="no_key", message="Gemini 열쇠가 없어서 사진을 만들 수 없어요."), 200
-        result, err = _generate_image_gemini(prompt, key)
+        if key:
+            gem_remaining = IMAGE_TOTAL_BUDGET - (time.monotonic() - t_start) - 12.0
+            if gem_remaining >= 3.0:
+                result, gemini_err = _generate_image_gemini(
+                    used_prompt, key,
+                    ref_mime if is_edit else None, ref_b64 if is_edit else None,
+                    timeout=min(IMAGE_GEN_TIMEOUT, gem_remaining),
+                )
+        provider_used = "gemini" if result else "pollinations"
         if not result:
-            e = err or {}
-            return jsonify(ok=False, error=e.get("code") or "image_failed", message=e.get("message") or "지금은 사진을 만들 수 없어요."), 200
+            ref_for_poll = None
+            if is_edit:
+                ref_for_poll, temp_ref_name = _edit_reference(ref_mime, ref_b64)
+                if not ref_for_poll:
+                    return jsonify(ok=False, error="edit_unavailable",
+                                   message="지금은 사진 편집에 쓸 첨부 사진을 준비하지 못했어요. 다른 사진으로 다시 시도해 줘."), 200
+            poll_left = max(5.0, IMAGE_TOTAL_BUDGET - (time.monotonic() - t_start))
+            result, err = _generate_image_pollinations(used_prompt, ref_for_poll, min(POLLINATIONS_TIMEOUT, poll_left))
+        if not result:
+            e = err or gemini_err or {}
+            return jsonify(ok=False, error=e.get("code") or "image_failed",
+                           message=e.get("message") or "지금은 사진을 만들 수 없어요."), 200
         b64 = re.sub(r"\s+", "", result.get("b64") or "")
         try:
             raw_bytes = base64.b64decode(b64, validate=True)
@@ -1739,12 +2031,19 @@ def generate_image_route():
         except Exception:
             return jsonify(ok=False, error="save_failed", message="만든 그림을 저장하지 못했어요."), 200
         url = "/api/images/" + name
-        caption = (result.get("text") or "").strip()[:500] or "요청하신 그림을 만들었어요."
+        default_caption = "첨부한 사진을 바탕으로 새 그림을 만들었어요." if is_edit else "요청하신 그림을 만들었어요."
+        caption = (result.get("text") or "").strip()[:500] or default_caption
         now = _now()
         thread_json = None
         if tid is not None:
-            mr = {"providers": {}, "synthesized": True,
-                  "image": {"url": url, "prompt": prompt, "model": result.get("model") or ""}}
+            img_meta = {"url": url, "prompt": prompt, "model": result.get("model") or "", "provider": provider_used}
+            if used_prompt and used_prompt != prompt:
+                img_meta["enhanced_prompt"] = used_prompt
+            if enh_by:
+                img_meta["prompt_model"] = enh_by
+            if is_edit:
+                img_meta["edit"] = True
+            mr = {"providers": {}, "synthesized": True, "image": img_meta}
             conn.execute(
                 "INSERT INTO messages(thread_id, role, content, model_results_json, created_at) VALUES(?,?,?,?,?)",
                 (tid, "assistant", caption, json.dumps(mr, ensure_ascii=False)[:180000], now),
@@ -1761,6 +2060,11 @@ def generate_image_route():
                 thread_json = _thread_json(trow)
         return jsonify(ok=True, image_url=url, caption=caption, model=result.get("model") or "", thread=thread_json)
     finally:
+        if temp_ref_name:
+            try:
+                os.remove(os.path.join(_images_dir(), temp_ref_name))
+            except Exception:
+                pass
         conn.close()
 
 

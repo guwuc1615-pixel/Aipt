@@ -68,6 +68,13 @@ USERNAME_RE = re.compile(r"^[a-z0-9_.]{3,20}$")
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
+# Gemini 이미지 생성(2027-01 공식 문서 기준): generateContent + responseModalities ["TEXT","IMAGE"].
+# 무료 등급에서는 아직 이미지 모델이 제공되지 않으므로(유료 등급 전용) 실패하면 이유를 돌려주고
+# 프론트는 일반 텍스트 답변으로 폴백한다. GEMINI_IMAGE_MODEL 환경변수로 모델을 바꿀 수 있다.
+IMAGE_GEN_TIMEOUT = 40.0
+MAX_IMAGE_PROMPT = 1000
+IMAGE_MODELS_FALLBACK = ("gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
+
 # 모델명은 multi-ai/providers.py에서 2026-12-29 실제 호출로 검증된 기본 모델을 그대로 쓴다.
 PROVIDERS = {
     "gemini": {
@@ -274,8 +281,15 @@ CREATE TABLE IF NOT EXISTS messages (
     model_results_json TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS thread_pins (
+    user_id INTEGER NOT NULL,
+    thread_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, thread_id)
+);
 CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
+CREATE INDEX IF NOT EXISTS idx_pins_user ON thread_pins(user_id);
 """
 
 TURSO_TIMEOUT = 15.0
@@ -1357,12 +1371,17 @@ def me():
 
 # ------------------------------------------------------------------ 라우트: 대화방
 def _thread_json(row) -> dict:
-    return {
+    keys = row.keys() if hasattr(row, "keys") else ()
+    out = {
         "id": int(row["id"]),
         "title": row["title"] or "새 대화",
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
+        "pinned": bool(row["pinned"]) if "pinned" in keys else False,
     }
+    if "snippet" in keys and row["snippet"]:
+        out["snippet"] = str(row["snippet"])[:1200]
+    return out
 
 
 def _auto_title(q: str) -> str:
@@ -1380,8 +1399,37 @@ def list_threads():
         user = _auth_user(conn)
         if not user:
             return _unauth()
+        q = " ".join(str(request.args.get("q") or "").split())[:60]
+        base = (
+            "SELECT t.id, t.title, t.created_at, t.updated_at, "
+            "CASE WHEN p.thread_id IS NULL THEN 0 ELSE 1 END AS pinned "
+            "FROM threads t LEFT JOIN thread_pins p "
+            "ON p.thread_id = t.id AND p.user_id = t.user_id "
+        )
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            rows = conn.execute(
+                base +
+                "WHERE t.user_id=? AND (t.title LIKE ? ESCAPE '\\' OR EXISTS ("
+                "SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.content LIKE ? ESCAPE '\\')) "
+                "ORDER BY t.updated_at DESC, t.id DESC LIMIT 60",
+                (user["id"], like, like),
+            ).fetchall()
+            out = [_thread_json(r) for r in rows]
+            # 제목이 아니라 대화 내용에서 걸린 경우, 일치하는 첫 메시지를 미리보기로 붙인다.
+            for item in out:
+                if q.lower() in (item.get("title") or "").lower():
+                    continue
+                mrow = conn.execute(
+                    "SELECT content FROM messages WHERE thread_id=? AND content LIKE ? ESCAPE '\\' "
+                    "ORDER BY id ASC LIMIT 1",
+                    (item["id"], like),
+                ).fetchone()
+                if mrow and mrow["content"]:
+                    item["snippet"] = str(mrow["content"])[:1200]
+            return jsonify(ok=True, threads=out)
         rows = conn.execute(
-            "SELECT id, title, created_at, updated_at FROM threads WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 60",
+            base + "WHERE t.user_id=? ORDER BY t.updated_at DESC, t.id DESC LIMIT 60",
             (user["id"],),
         ).fetchall()
         return jsonify(ok=True, threads=[_thread_json(r) for r in rows])
@@ -1408,6 +1456,49 @@ def create_thread():
         conn.close()
 
 
+@app.patch("/api/threads/<int:tid>")
+def update_thread(tid: int):
+    """대화 제목 바꾸기(title) · 고정(pinned). 둘 다 선택이고 하나만 보내도 된다."""
+    conn = _db()
+    try:
+        user = _auth_user(conn)
+        if not user:
+            return _unauth()
+        row = conn.execute(
+            "SELECT id FROM threads WHERE id=? AND user_id=?", (tid, user["id"])
+        ).fetchone()
+        if not row:
+            return jsonify(ok=False, error="not_found", message="대화를 찾을 수 없어."), 404
+        body = request.get_json(silent=True) or {}
+        if "title" in body:
+            title = " ".join(str(body.get("title") or "").split())[:60]
+            if not title:
+                return jsonify(ok=False, error="empty_title", message="제목을 비워 둘 수 없어."), 400
+            conn.execute("UPDATE threads SET title=? WHERE id=? AND user_id=?", (title, tid, user["id"]))
+        if "pinned" in body:
+            if body.get("pinned"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO thread_pins(user_id, thread_id, created_at) VALUES(?,?,?)",
+                    (user["id"], tid, _now()),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM thread_pins WHERE user_id=? AND thread_id=?", (user["id"], tid)
+                )
+        conn.commit()
+        trow = conn.execute(
+            "SELECT id, title, created_at, updated_at FROM threads WHERE id=?", (tid,)
+        ).fetchone()
+        pin_row = conn.execute(
+            "SELECT 1 AS p FROM thread_pins WHERE user_id=? AND thread_id=?", (user["id"], tid)
+        ).fetchone()
+        out = _thread_json(trow)
+        out["pinned"] = bool(pin_row)
+        return jsonify(ok=True, thread=out)
+    finally:
+        conn.close()
+
+
 @app.delete("/api/threads/<int:tid>")
 def delete_thread(tid: int):
     conn = _db()
@@ -1420,6 +1511,7 @@ def delete_thread(tid: int):
             return jsonify(ok=False, error="not_found", message="대화를 찾을 수 없어."), 404
         conn.execute("DELETE FROM messages WHERE thread_id=?", (tid,))
         conn.execute("DELETE FROM threads WHERE id=?", (tid,))
+        conn.execute("DELETE FROM thread_pins WHERE thread_id=?", (tid,))
         conn.commit()
         return jsonify(ok=True, deleted=tid)
     finally:
@@ -1504,7 +1596,183 @@ def add_thread_message(tid: int):
         conn.close()
 
 
+# ------------------------------------------------------------------ 이미지 생성 (Gemini)
+def _images_dir() -> str:
+    base = os.environ.get("DATA_DIR") or os.path.join(BASE_DIR, "data")
+    d = os.path.join(base, "generated")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def _image_models() -> list[str]:
+    env = (os.environ.get("GEMINI_IMAGE_MODEL") or "").strip()
+    models = [env] if env else []
+    for m in IMAGE_MODELS_FALLBACK:
+        if m not in models:
+            models.append(m)
+    return models
+
+
+def _image_error(code: int | None, raw: str, neterr: str | None) -> dict:
+    if code is None:
+        msg = str(neterr or "")
+        if "timeout" in msg.lower() or "timed out" in msg.lower():
+            return {"code": "timeout", "status": None, "message": "사진을 그리다가 시간이 너무 오래 걸렸어요."}
+        return {"code": "network", "status": None, "message": "이미지 생성 서버에 연결하지 못했어요."}
+    detail = _error_from(raw)
+    low = (detail or "").lower()
+    if code == 429 or "quota" in low or "exceeded" in low:
+        return {"code": "quota", "status": code, "message": "지금 Gemini 키로는 사진 생성 한도가 없어서 그림을 못 그려요."}
+    if code in (401, 403):
+        return {"code": "auth", "status": code, "message": "Gemini 키 권한으로는 사진을 만들 수 없어요."}
+    if code == 400 and ("safety" in low or "blocked" in low or "policy" in low):
+        return {"code": "safety", "status": code, "message": "요청한 그림은 안전 정책상 만들 수 없어요."}
+    if code == 404:
+        return {"code": "no_model", "status": code, "message": "사진 생성 모델을 찾지 못했어요."}
+    return {"code": "http", "status": code, "message": "사진을 만들지 못했어요. (" + (detail or f"HTTP {code}")[:120] + ")"}
+
+
+def _generate_image_gemini(prompt: str, key: str) -> tuple[dict | None, dict | None]:
+    """Gemini generateContent(IMAGE) 호출. 성공: ({mime,b64,text,model}, None), 실패: (None, error)."""
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": key,
+        "User-Agent": USER_AGENT,
+    }
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+    }
+    last_err: dict | None = None
+    for model in _image_models():
+        mid = urllib.parse.quote(model, safe="-_.:")
+        url = f"{GEMINI_BASE}/{mid}:generateContent"
+        status, raw, neterr = _http("POST", url, headers, payload, IMAGE_GEN_TIMEOUT)
+        if status != 200:
+            err = _image_error(status, raw, neterr)
+            # 모델 이름이 없거나 바뀐 경우에만 다음 후보 모델을 시도한다.
+            if err.get("code") == "no_model":
+                last_err = err
+                continue
+            return None, err
+        try:
+            data = json.loads(raw) if raw else None
+        except Exception:
+            return None, {"code": "parse", "status": status, "message": "이미지 응답을 해석하지 못했어요."}
+        if not isinstance(data, dict):
+            return None, {"code": "parse", "status": status, "message": "이미지 응답이 비어 있어요."}
+        candidates = data.get("candidates") or []
+        if not candidates:
+            fb = data.get("promptFeedback") or {}
+            reason = fb.get("blockReason") or "no_candidates"
+            return None, {"code": "safety", "status": status, "message": "요청한 그림은 안전 정책상 만들 수 없어요." if fb.get("blockReason") else f"그림을 만들지 못했어요. ({reason})"}
+        c0 = candidates[0] if isinstance(candidates[0], dict) else {}
+        parts = (c0.get("content") or {}).get("parts") or []
+        img_b64, img_mime, texts = None, None, []
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            inline = p.get("inlineData") or p.get("inline_data")
+            if isinstance(inline, dict) and inline.get("data"):
+                img_b64 = str(inline.get("data"))
+                img_mime = str(inline.get("mimeType") or inline.get("mime_type") or "image/png")
+            elif isinstance(p.get("text"), str) and not p.get("thought"):
+                texts.append(p["text"])
+        if not img_b64:
+            fr = c0.get("finishReason")
+            if fr and fr not in ("STOP", "MAX_TOKENS"):
+                return None, {"code": "safety", "status": status, "message": "요청한 그림은 안전 정책상 만들 수 없어요."}
+            return None, {"code": "no_image", "status": status, "message": "모델이 그림 대신 글로만 답했어요."}
+        return {
+            "mime": img_mime or "image/png",
+            "b64": img_b64,
+            "text": " ".join(" ".join(texts).split()),
+            "model": model,
+        }, None
+    return None, last_err or {"code": "no_model", "status": 404, "message": "사진 생성 모델을 찾지 못했어요."}
+
+
 # ------------------------------------------------------------------ 라우트: AI 호출
+@app.post("/api/image/generate")
+def generate_image_route():
+    """그림 그리기 요청 → Gemini 이미지 생성 → DATA_DIR/generated 에 저장 → 스레드에 기록."""
+    conn = _db()
+    try:
+        user = _auth_user(conn)
+        if not user:
+            return _unauth()
+        body = request.get_json(silent=True) or {}
+        prompt = " ".join(str(body.get("prompt") or "").split())[:MAX_IMAGE_PROMPT]
+        if not prompt:
+            return jsonify(ok=False, error="empty_prompt", message="무엇을 그릴지 말해 줘."), 400
+        tid = body.get("thread_id")
+        try:
+            tid = int(tid) if tid is not None else None
+        except (TypeError, ValueError):
+            tid = None
+        if tid is not None:
+            own = conn.execute("SELECT id FROM threads WHERE id=? AND user_id=?", (tid, user["id"])).fetchone()
+            if not own:
+                return jsonify(ok=False, error="not_found", message="대화를 찾을 수 없어."), 404
+        key = _keys().get("gemini", "")
+        if not key:
+            return jsonify(ok=False, error="no_key", message="Gemini 열쇠가 없어서 사진을 만들 수 없어요."), 200
+        result, err = _generate_image_gemini(prompt, key)
+        if not result:
+            e = err or {}
+            return jsonify(ok=False, error=e.get("code") or "image_failed", message=e.get("message") or "지금은 사진을 만들 수 없어요."), 200
+        b64 = re.sub(r"\s+", "", result.get("b64") or "")
+        try:
+            raw_bytes = base64.b64decode(b64, validate=True)
+        except Exception:
+            return jsonify(ok=False, error="bad_image", message="만든 그림을 저장하지 못했어요."), 200
+        if not raw_bytes or len(raw_bytes) > 8_000_000:
+            return jsonify(ok=False, error="bad_image", message="만든 그림 크기가 너무 크거나 비어 있어요."), 200
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(result.get("mime") or "", "png")
+        name = secrets.token_hex(12) + "." + ext
+        try:
+            with open(os.path.join(_images_dir(), name), "wb") as f:
+                f.write(raw_bytes)
+        except Exception:
+            return jsonify(ok=False, error="save_failed", message="만든 그림을 저장하지 못했어요."), 200
+        url = "/api/images/" + name
+        caption = (result.get("text") or "").strip()[:500] or "요청하신 그림을 만들었어요."
+        now = _now()
+        thread_json = None
+        if tid is not None:
+            mr = {"providers": {}, "synthesized": True,
+                  "image": {"url": url, "prompt": prompt, "model": result.get("model") or ""}}
+            conn.execute(
+                "INSERT INTO messages(thread_id, role, content, model_results_json, created_at) VALUES(?,?,?,?,?)",
+                (tid, "assistant", caption, json.dumps(mr, ensure_ascii=False)[:180000], now),
+            )
+            conn.execute("UPDATE threads SET updated_at=? WHERE id=? AND user_id=?", (now, tid, user["id"]))
+            conn.commit()
+            trow = conn.execute(
+                "SELECT t.id, t.title, t.created_at, t.updated_at, "
+                "CASE WHEN p.thread_id IS NULL THEN 0 ELSE 1 END AS pinned "
+                "FROM threads t LEFT JOIN thread_pins p ON p.thread_id = t.id AND p.user_id = t.user_id "
+                "WHERE t.id=?", (tid,),
+            ).fetchone()
+            if trow:
+                thread_json = _thread_json(trow)
+        return jsonify(ok=True, image_url=url, caption=caption, model=result.get("model") or "", thread=thread_json)
+    finally:
+        conn.close()
+
+
+@app.get("/api/images/<name>")
+def get_generated_image(name: str):
+    if not re.fullmatch(r"[a-f0-9]{24}\.(png|jpg|webp)", name or ""):
+        return jsonify(ok=False, error="not_found"), 404
+    resp = send_from_directory(_images_dir(), name)
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
+
+
 @app.post("/api/ask/<provider>")
 def ask_route(provider: str):
     if provider not in PROVIDERS:

@@ -20,9 +20,12 @@
   사진을 못 보는 코치로 표시한다. 글 질문은 4개 모두 기존 모델로 답한다.
 - 질문 모드(fast/detail/idea/code)와 웹 검색(Google 뉴스 RSS, 키 불필요)은 통합 정리
   단계의 프롬프트에 반영한다.
-- 그림 생성/편집(POST /api/image/generate): 텍스트 AI로 상세 영어 프롬프트를 다듬고 Gemini
-  이미지 모델을 먼저 시도한 뒤, 실패하면 Pollinations 무료 API(키 불필요, 768x768, 45초에 1장)로
-  폴백한다. 첨부 사진이 있으면 Pollinations 참고 사진(img2img)으로 다시 그린다.
+- 그림 생성/편집(POST /api/image/generate): 텍스트 AI로 상세 영어 프롬프트를 다듬고
+  ① Gemini 이미지 모델 → ② Cloudflare Workers AI(FLUX.2 [klein] 4B, CLOUDFLARE_ACCOUNT_ID·
+  CLOUDFLARE_API_TOKEN이 둘 다 있을 때; 무료 10,000 neurons/일, 워터마크 없음) → ③ Pollinations
+  무료 API(키 불필요, 768x768, 45초에 1장) 순으로 폴백한다. 첨부 사진 편집은 Gemini에는 원본을,
+  Cloudflare에는 가장 긴 변 511px 이하로 줄인 JPEG(input_image_0)를, Pollinations에는 참고 사진
+  (img2img)을 넘긴다. IMAGE_PROVIDER=gemini|cloudflare|pollinations 로 첫 순서를 바꿀 수 있다.
 """
 
 
@@ -31,6 +34,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -87,6 +91,18 @@ POLLINATIONS_TIMEOUT = 35.0
 POLLINATIONS_DATAURL_MAX = 14000   # 이보다 짧은 참조 사진은 data URL로 바로 전달
 POLLINATIONS_RATE_WAIT = 45
 IMAGE_TOTAL_BUDGET = 50.0          # 라우트 전체 예산(초). gunicorn --timeout 60 안에 들어온다.
+
+# Cloudflare Workers AI 이미지 생성/편집(FLUX.2 [klein] 4B, Cloudflare 2026-01-15 changelog 기준).
+# 무료 Cloudflare 계정에서 하루 10,000 neurons 무료 한도로 고화질·워터마크 없는 이미지를 만든다.
+# 요청 본문은 반드시 multipart/form-data이고(JSON 아님), steps는 모델이 4로 고정이라 보내지 않는다.
+# 편집 입력(input_image_0)은 모든 입력 이미지가 512x512 미만이어야 해서 가장 긴 변 511px 이하로 줄여 보낸다.
+CLOUDFLARE_AI_BASE = "https://api.cloudflare.com/client/v4/accounts"
+CLOUDFLARE_IMAGE_MODEL_DEFAULT = "@cf/black-forest-labs/flux-2-klein-4b"
+CLOUDFLARE_TIMEOUT = 20.0
+CLOUDFLARE_MIN_BUDGET = 12.0       # Gemini가 실패해도 Cloudflare에 남겨 둘 최소 시간(초)
+CLOUDFLARE_INPUT_MAX = 511         # 입력 이미지 가장 긴 변 상한(512x512 미만)
+CLOUDFLARE_OUTPUT_SIZE = 1024
+IMAGE_PROVIDERS = ("gemini", "cloudflare", "pollinations")
 IMAGE_PROMPT_ENHANCE_BUDGET = 10.0 # 텍스트 AI로 그림 프롬프트 다듬기에 주는 전체 예산(초)
 IMAGE_PROMPT_ENHANCE_TRY_TIMEOUT = 6.0
 IMAGE_PROMPT_ENHANCE_ORDER = ("groq", "gemini", "openrouter", "nvidia")
@@ -1677,7 +1693,26 @@ def add_thread_message(tid: int):
         conn.close()
 
 
-# ------------------------------------------------------------------ 이미지 생성 (Gemini)
+# ------------------------------------------------------------------ 이미지 생성 (Gemini·Cloudflare·Pollinations)
+def _image_provider_order() -> list[str]:
+    """이미지 생성 시도 순서. 기본 Gemini → Cloudflare → Pollinations.
+
+    IMAGE_PROVIDER=gemini|cloudflare|pollinations 가 지정되면 그 공급자만 시도한다(명시적 고정).
+    """
+    pref = (os.environ.get("IMAGE_PROVIDER") or "").strip().lower()
+    if pref in IMAGE_PROVIDERS:
+        return [pref]
+    return list(IMAGE_PROVIDERS)
+
+
+def _cloudflare_config() -> tuple[str, str, str]:
+    """(account_id, api_token, model). 키 값은 응답·오류·로그 어디에도 넣지 않는다."""
+    account = (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    token = (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    model = (os.environ.get("CLOUDFLARE_IMAGE_MODEL") or "").strip() or CLOUDFLARE_IMAGE_MODEL_DEFAULT
+    return account, token, model
+
+
 def _images_dir() -> str:
     base = os.environ.get("DATA_DIR") or os.path.join(BASE_DIR, "data")
     d = os.path.join(base, "generated")
@@ -1911,6 +1946,234 @@ def _generate_image_pollinations(prompt: str, ref_image: str | None, timeout: fl
                   "message": f"그림 생성 서버가 그림을 만들지 못했어요. (HTTP {status}" + (f" · {detail[:100]}" if detail else "") + ")"}
 
 
+# ------------------------------------------------------------------ Cloudflare Workers AI (FLUX.2 klein 4B)
+def _resize_for_cloudflare(mime: str, b64: str) -> tuple[str, str]:
+    """첨부 사진을 Cloudflare 입력 제한(512x512 미만)에 맞춰 정상 JPEG(base64)로 바꾼다.
+
+    EXIF 회전을 반영하고, RGBA·LA·투명 P 이미지는 흰 배경에 합성한 RGB로 만든 뒤
+    가로·세로가 511px을 넘으면 비율을 유지하며 thumbnail((511, 511))로 줄인다.
+    이미 511x511 이하라도 항상 정상 JPEG 바이트로 다시 만들어 돌려준다. 반환: (mime, base64).
+    """
+    from PIL import Image, ImageOps  # Pillow(requirements.txt). Render 빌드에서 설치된다.
+    raw = base64.b64decode(re.sub(r"\s+", "", b64 or ""))
+    with Image.open(io.BytesIO(raw)) as im:
+        im = ImageOps.exif_transpose(im) or im
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[-1])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        if im.width > CLOUDFLARE_INPUT_MAX or im.height > CLOUDFLARE_INPUT_MAX:
+            im.thumbnail((CLOUDFLARE_INPUT_MAX, CLOUDFLARE_INPUT_MAX), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, format="JPEG", quality=90, optimize=True)
+    data = out.getvalue()
+    if len(data) < 100 or data[:3] != b"\xff\xd8\xff":
+        raise ValueError("jpeg_encode_failed")
+    return "image/jpeg", base64.b64encode(data).decode("ascii")
+
+
+def _build_multipart(fields: list[tuple[str, str]], files: list[tuple[str, str, str, bytes]]) -> tuple[str, bytes]:
+    """multipart/form-data 바디를 조립한다. 반환: (Content-Type 헤더 값, 바디 bytes).
+
+    fields: (이름, 문자열 값), files: (이름, 파일명, MIME, 바이트).
+    boundary는 매 요청 임의로 만들고, 값이나 파일 내용에 같은 문자열이 우연히 들어가면 다시 만든다.
+    """
+    for _ in range(5):
+        boundary = "----AIPTPart" + secrets.token_hex(16)
+        marker = boundary.encode("ascii")
+        payloads = [str(v).encode("utf-8") for _, v in fields] + [d for _, _, _, d in files]
+        if not any(marker in p for p in payloads):
+            break
+    parts: list[bytes] = []
+    for name, value in fields:
+        parts.append(
+            b"--" + marker + b"\r\n"
+            + f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+            + str(value).encode("utf-8") + b"\r\n"
+        )
+    for name, filename, ftype, data in files:
+        parts.append(
+            b"--" + marker + b"\r\n"
+            + f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode("utf-8")
+            + f"Content-Type: {ftype}\r\n\r\n".encode("utf-8")
+            + data + b"\r\n"
+        )
+    body = b"".join(parts) + b"--" + marker + b"--\r\n"
+    return f"multipart/form-data; boundary={boundary}", body
+
+
+def _http_raw_once(method: str, url: str, headers: dict, data: bytes | None, timeout: float):
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read()
+            hs = {k.lower(): v for k, v in resp.headers.items()}
+            return int(resp.status), body, resp.headers.get("Content-Type", ""), hs, None
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()
+        except Exception:
+            body = b""
+        hs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
+        ct = e.headers.get("Content-Type", "") if e.headers else ""
+        return int(e.code), body, ct, hs, None
+    except urllib.error.URLError as e:
+        return None, b"", "", {}, f"URLError: {getattr(e, 'reason', e)}"
+    except TimeoutError:
+        return None, b"", "", {}, "timeout"
+    except OSError as e:
+        msg = str(e)
+        if "timed out" in msg.lower():
+            return None, b"", "", {}, "timeout"
+        return None, b"", "", {}, f"{type(e).__name__}: {msg}"
+    except Exception as e:  # noqa: BLE001
+        return None, b"", "", {}, f"{type(e).__name__}: {e}"
+
+
+def _http_raw(method: str, url: str, headers: dict, data: bytes | None, timeout: float):
+    """바이트 바디 POST·바이트 응답용(multipart 이미지 요청 등).
+
+    (status:int|None, bytes, content_type, headers_lower, neterr) 반환.
+    소켓 타임아웃과 따로 작업 스레드를 wall-clock으로 끊어 전체 예산을 넘기지 않는다.
+    """
+    box: dict = {}
+
+    def run():
+        box["v"] = _http_raw_once(method, url, headers, data, timeout)
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        return None, b"", "", {}, "timeout"
+    return box.get("v", (None, b"", "", {}, "timeout"))
+
+
+def _cloudflare_error(status: int | None, raw: bytes, neterr: str | None) -> dict:
+    if status is None:
+        msg = str(neterr or "")
+        if "timeout" in msg.lower() or "timed out" in msg.lower():
+            return {"code": "timeout", "status": None, "message": "그림을 그리다가 시간이 너무 오래 걸렸어요."}
+        return {"code": "network", "status": None, "message": "그림 생성 서버에 연결하지 못했어요."}
+    text = raw.decode("utf-8", "replace") if raw else ""
+    detail = ""
+    try:
+        d = json.loads(text) if text else None
+    except Exception:
+        d = None
+    if isinstance(d, dict):
+        errs = d.get("errors")
+        if isinstance(errs, list):
+            detail = " · ".join(str(x.get("message") or "") for x in errs if isinstance(x, dict) and x.get("message"))
+        if not detail:
+            detail = str(d.get("message") or "")
+    if not detail:
+        detail = text[:200]
+    low = (text + " " + detail).lower()
+    motext = ("10,000 neurons", "10000 neurons", "daily free allocation", "free allocation", "neurons")
+    if status == 429 or any(m in low for m in motext):
+        return {"code": "quota", "status": status,
+                "message": "오늘 무료로 만들 수 있는 그림 한도(Cloudflare 10,000 neurons)를 다 썼어요."}
+    if status in (401, 403):
+        return {"code": "auth", "status": status,
+                "message": "Cloudflare 이미지 생성 권한이 없어요. API 토큰 설정을 확인해 줘."}
+    if status == 404:
+        return {"code": "no_model", "status": status, "message": "Cloudflare에서 이미지 모델을 찾지 못했어요."}
+    if status == 400 and any(x in low for x in ("safety", "policy", "nsfw", "moderat", "content")):
+        return {"code": "safety", "status": status, "message": "요청한 그림은 안전 정책상 만들 수 없어요."}
+    return {"code": "http", "status": status,
+            "message": "사진을 만들지 못했어요. (" + (detail or f"HTTP {status}")[:120] + ")"}
+
+
+def _parse_cloudflare_response(body: bytes) -> tuple[dict | None, dict | None]:
+    """Cloudflare 응답 해석. raw 이미지 바이트(매직 넘버로 MIME 판별)와
+    JSON {"result": {"image": "<base64>"}, "success": true} 둘 다 처리한다.
+    """
+    mime = _image_magic_mime(body)
+    if mime:
+        return {"mime": mime, "b64": base64.b64encode(body).decode("ascii"), "text": ""}, None
+    text = body.decode("utf-8", "replace") if body else ""
+    try:
+        data = json.loads(text)
+    except Exception:
+        return None, {"code": "parse", "status": 200, "message": "이미지 응답을 해석하지 못했어요."}
+    if not isinstance(data, dict):
+        return None, {"code": "parse", "status": 200, "message": "이미지 응답을 해석하지 못했어요."}
+    if data.get("success") is False:
+        errs = data.get("errors")
+        detail = " · ".join(str(x.get("message") or "") for x in errs if isinstance(x, dict)) if isinstance(errs, list) else ""
+        return None, {"code": "http", "status": 200,
+                      "message": "사진을 만들지 못했어요. (" + (detail or "success=false")[:120] + ")"}
+    res = data.get("result")
+    img = None
+    if isinstance(res, dict):
+        img = res.get("image") or res.get("image_base64") or res.get("b64")
+    elif isinstance(res, str):
+        img = res
+    if not isinstance(img, str) or not img.strip():
+        return None, {"code": "no_image", "status": 200, "message": "모델이 그림 대신 글로만 답했어요."}
+    img = img.strip()
+    if img.startswith("data:"):
+        _, sep, rest = img.partition(",")
+        img = rest if sep else img
+    img = re.sub(r"\s+", "", img)
+    try:
+        raw = base64.b64decode(img, validate=True)
+    except Exception:
+        return None, {"code": "parse", "status": 200, "message": "이미지 응답을 해석하지 못했어요."}
+    mime = _image_magic_mime(raw)
+    if not mime:
+        return None, {"code": "bad_image", "status": 200, "message": "그림 생성 서버가 이미지가 아닌 응답을 보냈어요."}
+    return {"mime": mime, "b64": img, "text": ""}, None
+
+
+def _generate_image_cloudflare(prompt: str, account_id: str, token: str, model: str,
+                               image_mime: str | None = None, image_b64: str | None = None,
+                               timeout: float | None = None) -> tuple[dict | None, dict | None]:
+    """Cloudflare Workers AI(FLUX.2 [klein] 4B) 호출. 성공: ({mime,b64,text,model}, None), 실패: (None, error).
+
+    본문은 반드시 multipart/form-data. 첨부 사진이 있으면 가장 긴 변 511px 이하 JPEG로 줄여
+    input_image_0로 보낸다. steps는 모델이 4로 고정이라 보내지 않는다.
+    """
+    files: list[tuple[str, str, str, bytes]] = []
+    if image_mime and image_b64:
+        try:
+            cmime, cb64 = _resize_for_cloudflare(image_mime, image_b64)
+            cdata = base64.b64decode(cb64)
+        except Exception:  # noqa: BLE001
+            return None, {"code": "bad_image", "status": None,
+                          "message": "첨부한 사진을 편집용으로 준비하지 못했어요. 다른 사진으로 다시 시도해 줘."}
+        ext = "jpg" if cmime == "image/jpeg" else "png"
+        files.append(("input_image_0", f"input.{ext}", cmime, cdata))
+    fields = [
+        ("prompt", prompt),
+        ("width", str(CLOUDFLARE_OUTPUT_SIZE)),
+        ("height", str(CLOUDFLARE_OUTPUT_SIZE)),
+    ]
+    content_type, body = _build_multipart(fields, files)
+    mid = urllib.parse.quote(model, safe="@/.-_")
+    url = f"{CLOUDFLARE_AI_BASE}/{urllib.parse.quote(account_id, safe='')}/ai/run/{mid}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": content_type,
+        "Accept": "*/*",
+        "User-Agent": USER_AGENT,
+    }
+    wait = timeout if (timeout and timeout > 0) else CLOUDFLARE_TIMEOUT
+    status, resp_body, _ctype, _hs, neterr = _http_raw("POST", url, headers, body, wait)
+    if status != 200:
+        return None, _cloudflare_error(status, resp_body, neterr)
+    res, perr = _parse_cloudflare_response(resp_body)
+    if not res:
+        return None, perr
+    res["model"] = f"cloudflare/{model}"
+    res["text"] = ""
+    return res, None
+
+
 def _public_base_url() -> str:
     env = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
     if env:
@@ -1956,7 +2219,7 @@ def _edit_reference(mime: str, b64: str) -> tuple[str | None, str | None]:
 # ------------------------------------------------------------------ 라우트: AI 호출
 @app.post("/api/image/generate")
 def generate_image_route():
-    """그림 그리기·사진 편집 → (키가 되면) Gemini → Pollinations 무료 폴백 → DATA_DIR/generated 저장 → 스레드 기록."""
+    """그림 그리기·사진 편집 → Gemini → Cloudflare Workers AI(설정 시) → Pollinations 폴백 → DATA_DIR/generated 저장 → 스레드 기록."""
     t_start = time.monotonic()
     conn = _db()
     temp_ref_name = None
@@ -1988,38 +2251,88 @@ def generate_image_route():
                 return jsonify(ok=False, error="not_found", message="대화를 찾을 수 없어."), 404
 
         # 1) 짧은 한국어 요청을 그림 모델에 맞는 상세 영어 프롬프트로 다듬는다(실패하면 원래 요청 그대로).
-        elapsed = time.monotonic() - t_start
-        enh_budget = min(IMAGE_PROMPT_ENHANCE_BUDGET, max(0.0, IMAGE_TOTAL_BUDGET - elapsed - 15.0))
+        deadline = t_start + IMAGE_TOTAL_BUDGET
+        order = _image_provider_order()
+        cf_account, cf_token, cf_model = _cloudflare_config()
+        cf_in_plan = bool(cf_account and cf_token) and "cloudflare" in order
+        # Cloudflare까지 시도할 예정이면 그 최소 시간(CLOUDFLARE_MIN_BUDGET)을 남겨 두고 다듬는다.
+        enh_reserve = 15.0 + (CLOUDFLARE_MIN_BUDGET if cf_in_plan else 0.0)
+        enh_budget = min(IMAGE_PROMPT_ENHANCE_BUDGET, max(0.0, deadline - time.monotonic() - enh_reserve))
         used_prompt, enh_by = prompt, ""
         if enh_budget >= 1.5:
             used_prompt, enh_by = _enhance_image_prompt(prompt, edit=is_edit, budget=enh_budget)
         if not used_prompt:
             used_prompt = prompt
 
-        # 2) Gemini 이미지 모델(키가 유료 등급이면 성공) → 실패하면(무료 키 429 등) Pollinations 폴백.
-        result, err = None, None
-        gemini_err = None
-        key = _keys().get("gemini", "")
-        if key:
-            gem_remaining = IMAGE_TOTAL_BUDGET - (time.monotonic() - t_start) - 12.0
-            if gem_remaining >= 3.0:
-                result, gemini_err = _generate_image_gemini(
+        # 2) 공급자 순서대로 시도: 기본 Gemini(유료 키면 성공) → Cloudflare Workers AI(설정 시) → Pollinations.
+        #    IMAGE_PROVIDER 환경변수가 있으면 그 공급자만 시도한다. 실패 이유는 errs에 모아 둔다.
+        result = None
+        errs: dict[str, dict] = {}
+        provider_used = ""
+        cf_ready = bool(cf_account and cf_token)
+        for pid in order:
+            if result:
+                break
+            if pid == "gemini":
+                key = _keys().get("gemini", "")
+                if not key:
+                    continue
+                # 뒤에 Cloudflare가 예정돼 있으면 Gemini가 실패해도 Cloudflare에 12초 이상 남긴다.
+                reserve = 8.0
+                if cf_ready and "cloudflare" in order and order.index("cloudflare") > order.index("gemini"):
+                    reserve += CLOUDFLARE_MIN_BUDGET
+                gem_remaining = deadline - time.monotonic() - reserve
+                if gem_remaining < 3.0:
+                    continue
+                result, gem_err = _generate_image_gemini(
                     used_prompt, key,
                     ref_mime if is_edit else None, ref_b64 if is_edit else None,
                     timeout=min(IMAGE_GEN_TIMEOUT, gem_remaining),
                 )
-        provider_used = "gemini" if result else "pollinations"
+                if result:
+                    provider_used = "gemini"
+                elif gem_err:
+                    errs["gemini"] = gem_err
+            elif pid == "cloudflare":
+                if not cf_ready:
+                    continue   # 키가 없으면 조용히 건너뛰고 다음 공급자로
+                reserve = 8.0 if ("pollinations" in order and order.index("pollinations") > order.index("cloudflare")) else 0.0
+                cf_left = deadline - time.monotonic() - reserve
+                if cf_left < 4.0:
+                    continue
+                result, cf_err = _generate_image_cloudflare(
+                    used_prompt, cf_account, cf_token, cf_model,
+                    image_mime=ref_mime if is_edit else None, image_b64=ref_b64 if is_edit else None,
+                    timeout=min(CLOUDFLARE_TIMEOUT, cf_left),
+                )
+                if result:
+                    provider_used = "cloudflare"
+                elif cf_err:
+                    errs["cloudflare"] = cf_err
+            elif pid == "pollinations":
+                ref_for_poll = None
+                if is_edit:
+                    ref_for_poll, temp_ref_name = _edit_reference(ref_mime, ref_b64)
+                    if not ref_for_poll:
+                        return jsonify(ok=False, error="edit_unavailable",
+                                       message="지금은 사진 편집에 쓸 첨부 사진을 준비하지 못했어요. 다른 사진으로 다시 시도해 줘."), 200
+                poll_left = max(5.0, deadline - time.monotonic())
+                result, poll_err = _generate_image_pollinations(used_prompt, ref_for_poll, min(POLLINATIONS_TIMEOUT, poll_left))
+                if result:
+                    provider_used = "pollinations"
+                elif poll_err:
+                    errs["pollinations"] = poll_err
         if not result:
-            ref_for_poll = None
-            if is_edit:
-                ref_for_poll, temp_ref_name = _edit_reference(ref_mime, ref_b64)
-                if not ref_for_poll:
-                    return jsonify(ok=False, error="edit_unavailable",
-                                   message="지금은 사진 편집에 쓸 첨부 사진을 준비하지 못했어요. 다른 사진으로 다시 시도해 줘."), 200
-            poll_left = max(5.0, IMAGE_TOTAL_BUDGET - (time.monotonic() - t_start))
-            result, err = _generate_image_pollinations(used_prompt, ref_for_poll, min(POLLINATIONS_TIMEOUT, poll_left))
-        if not result:
-            e = err or gemini_err or {}
+            cf_e = errs.get("cloudflare") or {}
+            poll_e = errs.get("pollinations") or {}
+            if cf_e.get("code") == "quota" and poll_e:
+                # Cloudflare 무료 한도 초과 + Pollinations까지 실패 → 두 이유를 합쳐 명확히 안내한다.
+                msg = "오늘 무료로 만들 수 있는 그림 한도(Cloudflare 10,000 neurons)를 다 썼어요. 대체 무료 엔진(Pollinations)도 지금은 그림을 만들지 못했어요."
+                pm = str(poll_e.get("message") or "").strip()
+                if pm:
+                    msg += " " + pm
+                return jsonify(ok=False, error="quota", message=msg), 200
+            e = poll_e or errs.get("cloudflare") or errs.get("gemini") or {}
             return jsonify(ok=False, error=e.get("code") or "image_failed",
                            message=e.get("message") or "지금은 사진을 만들 수 없어요."), 200
         b64 = re.sub(r"\s+", "", result.get("b64") or "")

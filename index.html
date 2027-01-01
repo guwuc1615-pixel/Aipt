@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#05070B">
-<title>ai피티</title>
+<title>AIPT</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E%3Crect width='96' height='96' rx='24' fill='%2305070B'/%3E%3Cdefs%3E%3ClinearGradient id='g' x1='14%25' y1='8%25' x2='86%25' y2='92%25'%3E%3Cstop offset='0%25' stop-color='%23A9C7FF'/%3E%3Cstop offset='100%25' stop-color='%234FD6FF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M45 16 C47 30 57 40 71 43 C57 46 47 56 45 70 C43 56 33 46 19 43 C33 40 43 30 45 16 Z' fill='url(%23g)'/%3E%3C/svg%3E">
 <script>
 (function(){
@@ -18,7 +18,7 @@
 </script>
 <style>
 /* ============================================================================
-   ai피티 — 밤하늘 블루 글로우 룩
+   AIPT — 밤하늘 블루 글로우 룩
    - 검정 바탕 + 아래에서 위로 번지는 깊은 파랑 글로우
    - 하단 입력창은 알약(pill) 모양, 담백하고 동글동글하게
    - 첫 화면: 스파크 로고 + 이름 + 한 줄 소개 + 동그란 시작 버튼 + 추천 질문
@@ -861,7 +861,7 @@ header.top[data-scrolled="true"] {
 <body>
 <div class="bg-glow" aria-hidden="true"></div>
 
-<!-- ai피티 마크 심볼 (여러 곳에서 재사용): 파랑 그라데이션 말풍선 + 반짝임 -->
+<!-- AIPT 마크 심볼 (여러 곳에서 재사용): 파랑 그라데이션 말풍선 + 반짝임 -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
     <linearGradient id="sparkGrad" x1="14%" y1="8%" x2="86%" y2="92%">
@@ -885,7 +885,7 @@ header.top[data-scrolled="true"] {
   <!-- 왼쪽: 메뉴 + 대화 목록 (와이드 고정 / 모바일 드로어) -->
   <aside id="sidebar" class="sidebar" aria-label="메뉴와 대화 목록">
     <div class="sb-head">
-      <span class="sb-brand"><svg class="logo" aria-hidden="true"><use href="#sparkMark"/></svg>ai피티</span>
+      <span class="sb-brand"><svg class="logo" aria-hidden="true"><use href="#sparkMark"/></svg>AIPT</span>
       <button id="sb-close" class="icon-btn sb-close" type="button" aria-label="메뉴 닫기">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
       </button>
@@ -894,7 +894,7 @@ header.top[data-scrolled="true"] {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5h4l9.6-9.6a2.1 2.1 0 0 0-3-3L5.5 16.5v3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13.8 7.4l2.8 2.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       새 채팅
     </button>
-    <nav class="sb-nav" aria-label="ai피티 메뉴">
+    <nav class="sb-nav" aria-label="AIPT 메뉴">
       <button id="btn-image" class="sb-link" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8.5" cy="9.5" r="1.6" fill="currentColor"/><path d="m5 17 4.5-4.5 3 3 2.5-2.5L19.5 17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
         이미지
@@ -932,7 +932,7 @@ header.top[data-scrolled="true"] {
         <button id="menu-btn" class="icon-btn" type="button" aria-label="메뉴 열기">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
         </button>
-        <div class="brand"><svg class="logo" aria-hidden="true"><use href="#sparkMark"/></svg>ai피티</div>
+        <div class="brand"><svg class="logo" aria-hidden="true"><use href="#sparkMark"/></svg>AIPT</div>
         <div class="top-actions">
           <div class="statusrow" id="dots" aria-label="AI 연결 상태"></div>
           <button id="btn-call" class="icon-btn" type="button" aria-label="음성 통화" title="음성 통화">
@@ -951,7 +951,7 @@ header.top[data-scrolled="true"] {
       <div class="wrap">
         <section id="welcome" class="welcome">
           <div class="welcome-mark" aria-hidden="true"><svg viewBox="0 0 96 96"><use href="#sparkMark"/></svg></div>
-          <h1 class="welcome-title">ai피티</h1>
+          <h1 class="welcome-title">AIPT</h1>
           <p class="welcome-sub">네 AI가 각자 답하고, 하나로 정리해 드려요.</p>
           <button id="startBtn" class="start-btn" type="button">시작하기</button>
           <div id="suggest" class="suggest" aria-label="추천 질문"></div>
@@ -1042,10 +1042,10 @@ header.top[data-scrolled="true"] {
   </div>
 
   <!-- 음성 통화 화면 -->
-  <div id="callScreen" class="call-screen" hidden role="dialog" aria-modal="true" aria-label="ai피티 음성 통화">
+  <div id="callScreen" class="call-screen" hidden role="dialog" aria-modal="true" aria-label="AIPT 음성 통화">
     <div class="call-inner">
       <div class="call-top">
-        <span class="call-brand">ai피티 통화</span>
+        <span class="call-brand">AIPT 통화</span>
         <button id="callClose" class="icon-btn" type="button" aria-label="통화 끝내기">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
         </button>
@@ -1069,7 +1069,7 @@ header.top[data-scrolled="true"] {
       </button>
       <div class="sheet-hero">
         <div class="sheet-logo" aria-hidden="true"><svg viewBox="0 0 96 96"><use href="#sparkMark"/></svg></div>
-        <h3 id="sheetTitle" class="sheet-name">ai피티</h3>
+        <h3 id="sheetTitle" class="sheet-name">AIPT</h3>
         <p class="sheet-tagline">네 AI가 각자 답하고, 하나로 정리해 드려요.</p>
       </div>
       <p id="sheetSub" class="sheet-sub">다시 오신 걸 환영해요. 로그인하고 대화를 이어가요.</p>
@@ -1101,7 +1101,7 @@ header.top[data-scrolled="true"] {
         <p id="authErr" class="auth-err" role="alert" hidden></p>
         <button id="authSubmit" class="primary-btn" type="submit">로그인</button>
       </form>
-      <p class="auth-note">ai피티 전용 간단한 계정이에요.<br>다른 사이트에서 쓰는 비밀번호는 넣지 마세요.</p>
+      <p class="auth-note">AIPT 전용 간단한 계정이에요.<br>다른 사이트에서 쓰는 비밀번호는 넣지 마세요.</p>
     </div>
   </div>
 </div>
@@ -1562,7 +1562,7 @@ header.top[data-scrolled="true"] {
     head.className = 'final-head';
     var label = document.createElement('span');
     label.className = 'final-label';
-    label.textContent = 'ai피티';
+    label.textContent = 'AIPT';
     var meta = document.createElement('span');
     meta.className = 'final-meta';
     var copy = document.createElement('button');
@@ -1789,7 +1789,7 @@ header.top[data-scrolled="true"] {
         fig.className = 'final-image';
         var gimg = document.createElement('img');
         gimg.src = f.image_url;
-        gimg.alt = 'ai피티가 만든 그림';
+        gimg.alt = 'AIPT가 만든 그림';
         gimg.loading = 'lazy';
         gimg.decoding = 'async';
         gimg.addEventListener('click', function () { try { window.open(f.image_url, '_blank', 'noopener'); } catch (e) {} });
@@ -1821,7 +1821,7 @@ header.top[data-scrolled="true"] {
         return;
       }
       if (f.synthesized) {
-        var lab = (f.by && P_SHORT[f.by.provider]) || 'ai피티';
+        var lab = (f.by && P_SHORT[f.by.provider]) || 'AIPT';
         var msTxt = (f.by && f.by.latency_ms != null) ? ' · ' + fmtMs(f.by.latency_ms) : '';
         meta.textContent = lab + ' 정리' + msTxt;
       } else {
@@ -1953,7 +1953,7 @@ header.top[data-scrolled="true"] {
       u.textContent = '@' + AUTH.user.username;
       var plan = document.createElement('div');
       plan.className = 'sb-plan';
-      plan.textContent = 'ai피티 무료 플랜';
+      plan.textContent = 'AIPT 무료 플랜';
       info.append(u, plan);
       var out = document.createElement('button');
       out.type = 'button';

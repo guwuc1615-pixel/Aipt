@@ -3,7 +3,10 @@
 독립 웹 배포용 버전(Render / Cloudtype 등):
 - GET / 에서 같은 폴더의 index.html을 서빙한다(프론트는 상대 경로 api/... 사용).
 - 포트: PORT 환경변수(gunicorn --bind 0.0.0.0:$PORT, 로컬 직접 실행 시 기본 5000).
-- 저장: DATA_DIR 환경변수(기본 ./data), 없으면 자동 mkdir. SQLite 파일 aipt.db.
+- 저장: TURSO_DATABASE_URL·TURSO_AUTH_TOKEN 환경변수가 둘 다 있으면 Turso(libSQL HTTP
+  /v2/pipeline)에, 없으면 DATA_DIR 환경변수(기본 ./data)의 로컬 SQLite 파일 aipt.db에
+  저장한다. 테이블 스키마(users/sessions/threads/messages)는 없으면 첫 요청 때 자동 생성.
+  두 저장소 모두 같은 SQL과 ? 플레이스홀더를 쓰는 얇은 래퍼(_db())로 다룬다.
 - API 키는 os.environ.get('이름')으로만 읽는다. 키 값을 코드·응답·오류·로그 어디에도 넣지 않는다.
 - 단독 웹 서버라 요청당 시간 제한이 넉넉하므로 공급자 호출 타임아웃을 18초로 두고,
   통합 정리(synthesize)는 45초 예산 안에서 이번 요청에 가장 빠르게 답한 정상 공급자 순으로 시도한다.
@@ -26,6 +29,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -196,7 +200,9 @@ _KEY_PATTERNS = [
 
 def _redact(text) -> str:
     s = "" if text is None else str(text)
-    for v in _keys().values():
+    secrets_to_hide = list(_keys().values())
+    secrets_to_hide.append(os.environ.get("TURSO_AUTH_TOKEN") or "")
+    for v in secrets_to_hide:
         if v and len(v) >= 8:
             s = s.replace(v, "[secret]")
     for pat in _KEY_PATTERNS:
@@ -238,6 +244,60 @@ def _clean_image(raw):
     return mime, data, None
 
 # ------------------------------------------------------------------ DB
+# 스키마(로컬 SQLite·Turso 공용). 테이블이 없으면 서버 첫 요청 때 자동으로 만든다.
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    pw_salt TEXT NOT NULL,
+    pw_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    model_results_json TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
+"""
+
+TURSO_TIMEOUT = 15.0
+TURSO_USER_AGENT = "aipt-web/1.0"   # 우리 앱 이름(서비스명)으로 요청한다
+_TURSO_SCHEMA_READY_FOR: str | None = None
+_TURSO_SCHEMA_LOCK = threading.Lock()
+
+
+class _TursoError(Exception):
+    """Turso(libSQL HTTP) 호출 오류. 메시지에 토큰 같은 비밀값은 넣지 않는다."""
+
+    def __init__(self, message: str, code: str | None = None, status: int | None = None):
+        super().__init__(message)
+        self.message = message
+        self.code = code or ""
+        self.status = status
+
+
+class _TursoIntegrityError(_TursoError, sqlite3.IntegrityError):
+    """UNIQUE·NOT NULL 등 제약 위반. 기존 코드의 except sqlite3.IntegrityError로도 잡히게 둔다."""
+
+
 def _db_path() -> str:
     base = os.environ.get("DATA_DIR") or os.path.join(BASE_DIR, "data")
     try:
@@ -247,7 +307,333 @@ def _db_path() -> str:
     return os.path.join(base, "aipt.db")
 
 
-def _db() -> sqlite3.Connection:
+def _turso_pipeline_url(raw_url: str) -> str:
+    """libsql://… → https://…/v2/pipeline. http(s):// 로 준 값도 그대로 받는다."""
+    url = (raw_url or "").strip()
+    if url.startswith("libsql://"):
+        url = "https://" + url[len("libsql://"):]
+    elif not (url.startswith("http://") or url.startswith("https://")):
+        url = "https://" + url
+    url = url.rstrip("/")
+    if not url.endswith("/v2/pipeline"):
+        url += "/v2/pipeline"
+    return url
+
+
+def _turso_config() -> tuple[str, str] | None:
+    """TURSO_DATABASE_URL·TURSO_AUTH_TOKEN 둘 다 있을 때만 (pipeline_url, token), 아니면 None."""
+    url = (os.environ.get("TURSO_DATABASE_URL") or "").strip()
+    token = (os.environ.get("TURSO_AUTH_TOKEN") or "").strip()
+    if not url or not token:
+        return None
+    return _turso_pipeline_url(url), token
+
+
+def _db_backend() -> str:
+    return "turso" if _turso_config() else "sqlite"
+
+
+def _turso_encode_value(v) -> dict:
+    if v is None:
+        return {"type": "null"}
+    if isinstance(v, bool):
+        return {"type": "integer", "value": "1" if v else "0"}
+    if isinstance(v, int):
+        return {"type": "integer", "value": str(int(v))}
+    if isinstance(v, float):
+        if math.isnan(v):
+            return {"type": "null"}
+        if math.isinf(v):
+            raise _TursoError("cannot bind non-finite float")
+        return {"type": "float", "value": v}
+    if isinstance(v, str):
+        return {"type": "text", "value": v}
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return {"type": "blob", "base64": base64.b64encode(bytes(v)).decode("ascii")}
+    return {"type": "text", "value": str(v)}
+
+
+def _turso_decode_value(pv):
+    if not isinstance(pv, dict):
+        return pv
+    typ = pv.get("type")
+    if typ == "null":
+        return None
+    if typ == "integer":
+        return int(pv.get("value"))
+    if typ == "float":
+        raw = pv.get("value")
+        return math.nan if raw is None else float(raw)
+    if typ == "text":
+        return pv.get("value")
+    if typ == "blob":
+        b64 = pv.get("base64") or ""
+        return base64.b64decode(b64 + "=" * (-len(b64) % 4))
+    raise _TursoError(f"unsupported value type from Turso: {typ!r}")
+
+
+class _TursoRow:
+    """sqlite3.Row처럼 row["col"]·row[0] 접근을 지원하는 결과 행."""
+
+    __slots__ = ("_values", "_col_index")
+
+    def __init__(self, cols: list, values: list):
+        self._values = values
+        self._col_index: dict[str, int] = {}
+        for i, c in enumerate(cols):
+            if c is not None and c not in self._col_index:
+                self._col_index[c] = i
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        idx = self._col_index.get(key)
+        if idx is None:
+            raise IndexError(f"No item with key {key!r}")
+        return self._values[idx]
+
+    def keys(self):
+        return list(self._col_index.keys())
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def __repr__(self):
+        return f"_TursoRow({dict(zip(self._col_index, self._values))!r})"
+
+
+class _TursoCursor:
+    def __init__(self, cols: list, rows: list, lastrowid=None, rowcount: int = -1):
+        self._rows = rows
+        self._pos = 0
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+        self.description = tuple((c, None, None, None, None, None, None) for c in cols) if cols else None
+
+    def fetchone(self):
+        if self._pos >= len(self._rows):
+            return None
+        row = self._rows[self._pos]
+        self._pos += 1
+        return row
+
+    def fetchmany(self, size: int = 1):
+        rows = self._rows[self._pos:self._pos + size]
+        self._pos += len(rows)
+        return rows
+
+    def fetchall(self):
+        rows = self._rows[self._pos:]
+        self._pos = len(self._rows)
+        return rows
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+def _split_sql_script(script: str) -> list[str]:
+    """세미콜론으로 나눈 개별 SQL 문. 문자열·주석 안의 세미콜론은 무시한다."""
+    out: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(script)
+    quote = ""
+    while i < n:
+        ch = script[i]
+        nxt = script[i + 1] if i + 1 < n else ""
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                if nxt == quote:  # SQLite는 '' 로 이스케이프
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            j = script.find("\n", i)
+            if j == -1:
+                break
+            i = j + 1
+            buf.append("\n")
+            continue
+        if ch == "/" and nxt == "*":
+            j = script.find("*/", i + 2)
+            i = n if j == -1 else j + 2
+            buf.append(" ")
+            continue
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                out.append(stmt)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    stmt = "".join(buf).strip()
+    if stmt:
+        out.append(stmt)
+    return out
+
+
+class _TursoConnection:
+    """sqlite3.Connection처럼 쓰는 얇은 Turso(HTTP /v2/pipeline) 래퍼.
+
+    문(statement) 하나가 HTTP 요청 하나다. 그래서 문마다 바로 반영(자동 커밋)되고,
+    commit()/rollback()/close()는 열어 둔 로컬 연결이 없으므로 아무 일도 하지 않는다.
+    execute()가 돌려주는 커서의 lastrowid는 그 INSERT 결과의 last_insert_rowid를 담는다.
+    """
+
+    def __init__(self, pipeline_url: str, auth_token: str, timeout: float = TURSO_TIMEOUT):
+        self.url = pipeline_url
+        self._token = auth_token
+        self._timeout = timeout
+
+    def _post(self, payload: dict) -> dict:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": TURSO_USER_AGENT,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            try:
+                raw = e.read().decode("utf-8", "replace")
+            except Exception:
+                raw = ""
+            detail = ""
+            try:
+                d = json.loads(raw)
+                if isinstance(d, dict):
+                    detail = str(d.get("message") or d.get("error") or "")[:200]
+            except Exception:
+                detail = " ".join(raw.split())[:200]
+            raise _TursoError(f"turso http {e.code}: {detail or e.reason}", status=int(e.code)) from None
+        except urllib.error.URLError as e:
+            raise _TursoError(f"turso network error: {getattr(e, 'reason', e)}") from None
+        except (TimeoutError, OSError) as e:
+            raise _TursoError(f"turso io error: {e}") from None
+        try:
+            data = json.loads(raw)
+        except Exception:
+            raise _TursoError("turso invalid json response") from None
+        if not isinstance(data, dict):
+            raise _TursoError("turso unexpected response shape")
+        return data
+
+    def _run(self, requests_: list) -> list:
+        data = self._post({"requests": requests_})
+        results = data.get("results")
+        if not isinstance(results, list):
+            raise _TursoError("turso response missing results")
+        return results
+
+    @staticmethod
+    def _raise_result_error(res):
+        err = res.get("error") if isinstance(res, dict) else res
+        if isinstance(err, dict):
+            msg = str(err.get("message") or "turso error")
+            code = str(err.get("code") or "")
+        else:
+            msg = str(err or "turso error")
+            code = ""
+        hint = f"{code}: {msg}" if code else msg
+        low = f"{code} {msg}".lower()
+        if "constraint" in low or "unique" in low:
+            raise _TursoIntegrityError(hint, code=code)
+        raise _TursoError(hint, code=code)
+
+    def execute(self, sql: str, params=()) -> _TursoCursor:
+        if params is None:
+            params = ()
+        args = [_turso_encode_value(p) for p in params]
+        stmt: dict = {"sql": sql, "want_rows": True}
+        if args:
+            stmt["args"] = args
+        results = self._run([
+            {"type": "execute", "stmt": stmt},
+            {"type": "close"},
+        ])
+        res = results[0] if results else None
+        if not isinstance(res, dict) or res.get("type") != "ok":
+            self._raise_result_error(res)
+        resp = res.get("response") or {}
+        if resp.get("type") == "error":
+            self._raise_result_error(resp)
+        result = resp.get("result") or {}
+        cols = [c.get("name") if isinstance(c, dict) else None for c in (result.get("cols") or [])]
+        rows = [
+            _TursoRow(cols, [_turso_decode_value(v) for v in r]) 
+            for r in (result.get("rows") or [])
+        ]
+        last = result.get("last_insert_rowid")
+        lastrowid = int(last) if last is not None else None
+        affected = result.get("affected_row_count")
+        try:
+            rowcount = int(affected) if affected is not None else -1
+        except Exception:
+            rowcount = -1
+        return _TursoCursor(cols, rows, lastrowid=lastrowid, rowcount=rowcount)
+
+    def executescript(self, script: str) -> None:
+        stmts = _split_sql_script(script)
+        if not stmts:
+            return
+        requests_ = [{"type": "execute", "stmt": {"sql": s, "want_rows": False}} for s in stmts]
+        requests_.append({"type": "close"})
+        results = self._run(requests_)
+        for res in results[:len(stmts)]:
+            if not isinstance(res, dict) or res.get("type") != "ok":
+                self._raise_result_error(res)
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+def _turso_ensure_schema(conn: _TursoConnection) -> None:
+    """Turso에 테이블이 없으면 만든다. 프로세스마다 DB URL별로 한 번만 실행한다."""
+    global _TURSO_SCHEMA_READY_FOR
+    if _TURSO_SCHEMA_READY_FOR == conn.url:
+        return
+    with _TURSO_SCHEMA_LOCK:
+        if _TURSO_SCHEMA_READY_FOR == conn.url:
+            return
+        conn.executescript(SCHEMA_SQL)
+        _TURSO_SCHEMA_READY_FOR = conn.url
+
+
+def _db():
+    """TURSO_DATABASE_URL·TURSO_AUTH_TOKEN이 있으면 Turso, 없으면 로컬 SQLite 연결."""
+    cfg = _turso_config()
+    if cfg:
+        conn = _TursoConnection(cfg[0], cfg[1], timeout=TURSO_TIMEOUT)
+        _turso_ensure_schema(conn)
+        return conn
     conn = sqlite3.connect(_db_path(), timeout=15)
     conn.row_factory = sqlite3.Row
     try:
@@ -255,40 +641,7 @@ def _db() -> sqlite3.Connection:
         conn.execute("PRAGMA busy_timeout=10000")
     except Exception:
         pass
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE,
-            pw_salt TEXT NOT NULL,
-            pw_hash TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS sessions (
-            token TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS threads (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            title TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            thread_id INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            model_results_json TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at);
-        CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
-        """
-    )
+    conn.executescript(SCHEMA_SQL)
     return conn
 
 
@@ -302,7 +655,7 @@ def _hash_password(password: str, salt_hex: str) -> str:
     return dk.hex()
 
 
-def _new_session(conn: sqlite3.Connection, user_id: int) -> str:
+def _new_session(conn, user_id: int) -> str:
     token = secrets.token_urlsafe(32)
     now = _now()
     conn.execute(
@@ -312,7 +665,7 @@ def _new_session(conn: sqlite3.Connection, user_id: int) -> str:
     return token
 
 
-def _auth_user(conn: sqlite3.Connection):
+def _auth_user(conn):
     """Authorization: Bearer <token> → {id, username} 또는 None."""
     h = request.headers.get("Authorization", "")
     if not h.startswith("Bearer "):
@@ -579,7 +932,7 @@ def _ask(provider: str, prompt: str, timeout: float, image_mime: str | None = No
 
 
 # ------------------------------------------------------------------ 문맥(대화 기억)
-def _context_block(conn: sqlite3.Connection, thread_id: int, user_id: int, current_q: str) -> str:
+def _context_block(conn, thread_id: int, user_id: int, current_q: str) -> str:
     """그 계정의 그 대화방에서 최근 대화를 꺼내 문맥 블록으로 만든다. 없으면 빈 문자열."""
     if not thread_id:
         return ""
@@ -887,7 +1240,8 @@ def index():
 @app.get("/api/health")
 def health():
     # Render/Cloudtype 헬스체크용. 키·유저·대화 정보는 아무것도 노출하지 않는다.
-    return jsonify(ok=True), 200
+    # db는 지금 저장소 종류(sqlite|turso)만 알려 준다(자격증명 아님).
+    return jsonify(ok=True, db=_db_backend()), 200
 
 
 def _providers_payload() -> list[dict]:
@@ -1340,6 +1694,13 @@ def synthesize_route():
 
 
 # ------------------------------------------------------------------ 보안 헤더 / 직접 실행
+@app.errorhandler(_TursoError)
+def _handle_turso_error(e: _TursoError):
+    # Turso 연결·쿼리 오류는 HTML 500 대신 JSON 503으로 알린다(토큰·쿼리 값은 로그에도 남기지 않음).
+    app.logger.error("turso db error: %s", _short(getattr(e, "message", e)))
+    return jsonify(ok=False, error="db_unavailable", message="저장소에 연결하지 못했어. 잠시 뒤에 다시 시도해 줘."), 503
+
+
 @app.after_request
 def _security_headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")

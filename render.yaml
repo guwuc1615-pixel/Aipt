@@ -23,3 +23,8 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
+      # Turso DB(무료 플랜 영구 저장). 둘 다 넣으면 Render가 재시작·재배포돼도 계정·대화가 남는다.
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

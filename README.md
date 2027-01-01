@@ -16,16 +16,17 @@
 
 | 파일 | 역할 |
 | --- | --- |
-| `app.py` | Flask 백엔드. `/` 에서 `index.html`을 열어 주고, 계정·대화 저장(SQLite), AI 호출, 통합 정리, `/api/health` 헬스체크를 담당해요. |
+| `app.py` | Flask 백엔드. `/` 에서 `index.html`을 열어 주고, 계정·대화 저장(Turso 또는 로컬 SQLite), AI 호출, 통합 정리, `/api/health` 헬스체크를 담당해요. |
 | `index.html` | 화면(다크/라이트 UI). 외부 CDN·폰트 없이 인라인 SVG만 써요. |
 | `requirements.txt` | `flask`, `gunicorn` |
 | `Procfile` | gunicorn 실행 명령 |
-| `render.yaml` | Render 블루프린트(무료 플랜, Python 3.12, API 키 4개는 `sync: false`로만 선언) |
+| `render.yaml` | Render 블루프린트(무료 플랜, Python 3.12, API 키 4개와 Turso DB 2개는 `sync: false`로만 선언) |
 | `.env.example` | 환경변수 이름 예시(값 없음) |
 | `.gitignore` | `data/`, `.env`, `*.db`, `__pycache__/`, `.venv/` 제외 |
 
 > API 키는 코드 어디에도 들어 있지 않아요. 오직 호스팅 서비스의 **환경변수**에서만 읽어요.
 > 필요한 4개: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`
+> 선택(계정·대화 영구 저장): `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` — 둘 다 있으면 Turso에 저장하고, 없으면 로컬 SQLite(`data/aipt.db`)로 동작해요.
 
 ---
 
@@ -72,11 +73,28 @@ GitHub 연결 후 Python 런타임으로 만들고, 시작 명령만
 ## ⚠️ 꼭 알아 둘 점 (Render 무료 플랜)
 
 - **15분 동안 아무도 안 들어오면 자동 슬립(sleep)** 돼요. 다시 들어가면 깨어나는 데 **약 30~50초** 걸려서 첫 화면이 조금 늦게 떠요. 두 번째부터는 빨라요.
-- 무료 플랜은 디스크가 임시(휘발성)라 서비스가 재시작·재배포되면 `data/aipt.db`가 새로 만들어져요. 즉 **가입해 둔 계정과 저장된 대화가 초기화**돼요. (AI 키는 환경변수라 그대로 남아요.)
-  - 대화를 오래 보관하고 싶으면 Render 유료 디스크( Persistent Disk )나 외부 DB가 필요해요.
+- 무료 플랜은 디스크가 임시(휘발성)라 서비스가 재시작·재배포되면 로컬 SQLite 파일(`data/aipt.db`)이 새로 만들어져요. 즉 **가입해 둔 계정과 저장된 대화가 초기화**돼요. (AI 키는 환경변수라 그대로 남아요.)
+  - 그래서 **Turso 무료 DB**를 연결해 두면 재시작·재배포·슬립 이후에도 계정·세션(30일)·대화 스레드·메시지가 그대로 남아요. 아래 「Turso DB 연결」을 참고하세요.
 - API 키가 없거나 잘못되면 화면에 "서버 환경변수에 API 키가 설정되지 않았어" 안내가 뜨고, 상태 점이 **연결 대기**로 표시돼요. Render → 서비스 → **Environment**에서 키를 넣고 저장하면 자동으로 다시 배포돼요.
 - 키를 바꾸거나 다시 배포할 때는 Render 대시보드의 **Manual Deploy → Deploy latest commit** 또는 저장소에 새 커밋을 푸시하면 돼요.
 - 키 발급처(무료): Google AI Studio(Gemini), Groq Console, OpenRouter, NVIDIA NIM. 키를 채팅·코드·깃허브에 직접 붙여 넣지 말고 호스팅 환경변수에만 넣어 주세요.
+
+## Turso DB 연결 (계정·대화 영구 저장)
+
+`TURSO_DATABASE_URL`과 `TURSO_AUTH_TOKEN`을 **둘 다** 환경변수에 넣으면 서버가 로컬 SQLite 대신 Turso에 계정·세션·대화를 저장해요. 하나라도 없으면 기존 로컬 SQLite로 자동 폴백하고, 기존 API·동작은 그대로예요.
+
+1. [turso.tech](https://turso.tech) 가입 → **Create Database** (무료) → 만들어진 DB의 URL(`libsql://<이름>-<조직>.turso.io`) 복사
+2. DB 화면에서 **Tokens → Create Token** (읽기·쓰기) → 토큰 복사 (한 번만 보여요)
+3. Render → 서비스 `aipt-web` → **Environment** → 아래 두 개 추가 → **Save Changes** (자동 재배포)
+   - `TURSO_DATABASE_URL` = `libsql://<이름>-<조직>.turso.io`
+   - `TURSO_AUTH_TOKEN` = 발급한 토큰
+4. 재배포 후 `https://<주소>/api/health` 에서 `{"ok":true,"db":"turso"}` 가 보이면 연결된 거예요.
+   - 테이블(`users`, `sessions`, `threads`, `messages`)은 첫 요청 때 서버가 자동으로 만들어요.
+   - `db`가 `"sqlite"`로 보이면 두 환경변수 이름이 정확한지 확인하세요.
+
+- 서버는 `libsql://` 주소를 `https://.../v2/pipeline`(Turso SQL over HTTP)로 자동 변환하고, `Authorization: Bearer <토큰>`으로 요청해요. 추가 파이썬 패키지는 필요 없어요(표준 라이브러리 `urllib`만 사용).
+- `TURSO_DATABASE_URL`·`TURSO_AUTH_TOKEN`은 깃허브·코드에 넣지 말고 호스팅 환경변수에만 넣으세요.
+- 로컬에서 Turso로 시험하려면 같은 두 변수를 `export`한 뒤 `python3 app.py`를 실행하면 돼요. (변수를 지우면 다시 로컬 `data/aipt.db`를 써요.)
 
 ## 로컬에서 미리 켜 보기 (선택)
 

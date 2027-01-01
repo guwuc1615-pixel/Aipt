@@ -11,7 +11,7 @@
 - `+` 메뉴: 사진 첨부, 질문 모드(빠른 답·자세히·아이디어·코드), 그림 만들어 달라고 하기, 맨 아래 **최신 정보 끄기/켜기**(웹 검색, 기본 켜짐 · Google 뉴스 RSS).
 - 최종 답 전체 복사, 코드블록마다 코드만 복사 버튼.
 - 계정 로그인·대화 저장(스레드), 다크/라이트 모드.
-- 첫 화면: 검정 바탕 + 아래에서 위로 올라오는 파랑 글로우, AIPT 타이틀, 시작 버튼, 추천 질문 버튼(4개).
+- 첫 화면: 검정 바탕 + 아래에서 위로 올라오는 파랑 글로우, AIPT 타이틀, 시작 버튼.
 - 하단 알약 입력창(+ · 마이크 · 보내기), 맨 아래로 스크롤 버튼.
 - 사이드바(드로어): 새 채팅 · 이미지 · 라이브러리 · 플러그인 · 더 보기, 대화 검색(제목·내용), 최근 대화 접기, 대화 고정·이름 바꾸기·삭제.
 - 그림 요청("고양이 그려 줘", "~ 사진 만들어 줘"): `/api/image/generate`가 ① 연결된 무료 텍스트 AI(Groq → Gemini → OpenRouter → NVIDIA)로 요청을 상세한 영어 그림 프롬프트로 다듬고 ② Gemini 이미지 모델(`gemini-3.1-flash-lite-image` → `gemini-2.5-flash-image`, `GEMINI_IMAGE_MODEL`로 지정 가능)을 먼저 시도한 뒤 ③ 실패하면(무료 키 429 등) **Cloudflare Workers AI `FLUX.2 [klein] 4B`**(`@cf/black-forest-labs/flux-2-klein-4b`, `CLOUDFLARE_ACCOUNT_ID`·`CLOUDFLARE_API_TOKEN` 둘 다 있을 때, 무료 하루 10,000 neurons, 1024×1024, 워터마크 없음)로, 그것도 안 되면 ④ **Pollinations 무료 API**(키·결제 불필요, `image.pollinations.ai`, 모델 `sana`, 768×768)로 그림을 만들어 성공 처리해요. 다듬기·모든 이미지 엔진이 실패하면 짧은 이유를 보여 주고 일반 텍스트 답변으로 폴백해요. 만든 그림은 `data/generated/`에 저장하고 스레드에 남겨 다시 열어도 보여요. `IMAGE_PROVIDER=gemini|cloudflare|pollinations`로 한 엔진만 고정할 수도 있어요.
